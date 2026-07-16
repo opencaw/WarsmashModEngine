@@ -81,3 +81,42 @@
 
 - 当前 Web 端仍是单套预生成位图字体，不是完整 FreeType 动态字号系统。
 - 字体图集由平台资源目录提供；如果资源 manifest 被重建，需要同步保留字体条目。
+
+## 2026-07-17 补充：worker 启动进度和远端资源预取
+
+### 遇到的问题
+
+1. Web worker 首次启动时，引擎内置资源加载完成前只有最终日志，运行页无法显示细分进度。
+2. 远端 Warcraft 资源只读取 manifest，数据、UI 和字体文件在引擎访问时同步懒加载，首屏初始化期间容易长时间无反馈。
+3. 并发预取统计字节数时，如果直接在 `+= await` 表达式里累加，多个异步任务会覆盖中间结果，导致日志里的字节数倒退。
+
+### 已确认的证据
+
+- 原 `w3FetchEngineAssets()` 对 60 个内置资源使用 `Promise.all`，只输出一次 `fetched 60 engine assets`。
+- 浏览器 console 在修改后能看到 `engine asset progress` 和 `remote critical progress` 分批输出。
+- 第一次验证发现远端关键资源进度的 byte 计数出现倒退；拆成 `const byteLength = await ...; bytes += byteLength;` 后再次验证计数单调递增。
+
+### 尝试过的方案
+
+- 为 worker boot 增加限流并发队列，默认引擎资源并发 10、远端关键资源并发 8。
+- 引擎内置资源每完成一批就通过 `postMessage` 上报进度。
+- 远端 manifest 就绪后，先按固定关键清单和资源路径规则预取数据、UI、字体、地形、单位、物品、可破坏物等小文件。
+
+### 最终处理
+
+- `engine-worker-boot.js` 增加 `w3RunLimited()` 和参数化并发数读取。
+- 内置资源加载改为限流并发并输出 `engine asset progress done/total`。
+- 新增 `w3PreloadRemoteCriticalResources()`，从 manifest 中选择最多 220 个关键小文件并发预取到 `__wewarResourceBytes`，后续同步读取可直接命中缓存。
+- 修正远端预取 byte 统计的异步累加写法，避免进度数字回退。
+
+### 验证结果
+
+- `node --check html/webapp-src/engine-worker-boot.js` 通过。
+- `./gradlew :html:buildEngineWorker` 通过。
+- 浏览器 console 确认输出 `engine asset progress`、`remote critical progress`、`prefetched 213 remote resources`。
+- 浏览器运行页最终进入 `setScreen(WarsmashGdxMapScreen)`，无新增 console error。
+
+### 未完成边界
+
+- 当前预取策略没有解析地图实体清单来提前预取对应模型和贴图；模型、纹理和声音仍由引擎按需读取。
+- 预取数量上限暂定 220，后续需要根据真实手机冷启动耗时继续调参。

@@ -192,6 +192,24 @@ self.w3ReadExtractedAsync = async function(relPath) {
 // already produces, then expose them to Java via __engineAssets.
 self.__engineAssets = new Map();
 self.__engineAssetPaths = [];
+function w3BootNumberParam(name, fallback, min, max) {
+	try {
+		const parsed = Number(new URL(self.location.href).searchParams.get(name));
+		if (Number.isFinite(parsed)) return Math.max(min, Math.min(max, Math.floor(parsed)));
+	}
+	catch (e) {}
+	return fallback;
+}
+async function w3RunLimited(items, limit, worker) {
+	let next = 0;
+	const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+		while (next < items.length) {
+			const index = next++;
+			await worker(items[index], index);
+		}
+	});
+	await Promise.all(runners);
+}
 async function w3FetchEngineAssets() {
 	const r = await fetch('assets/preload.txt', { cache: 'no-store' });
 	if (!r.ok) {
@@ -214,17 +232,29 @@ async function w3FetchEngineAssets() {
 		// Strip leading '/' so the URL is relative to assets/
 		relPaths.push(rawPath.startsWith('/') ? rawPath.substring(1) : rawPath);
 	}
-	const tasks = relPaths.map(async (rel) => {
+	let done = 0;
+	let bytes = 0;
+	let lastReport = 0;
+	const concurrency = w3BootNumberParam('engineAssetConcurrency', 10, 2, 16);
+	await w3RunLimited(relPaths, concurrency, async (rel) => {
 		try {
-			const ar = await (await fetch('assets/' + rel, { cache: 'no-store' })).arrayBuffer();
+			const response = await fetch('assets/' + rel, { cache: 'default' });
+			if (!response.ok) throw new Error('HTTP ' + response.status);
+			const ar = await response.arrayBuffer();
 			self.__engineAssets.set(rel, new Int8Array(ar));
 			self.__engineAssetPaths.push(rel);
+			bytes += ar.byteLength;
 		}
 		catch (e) {
 			self.postMessage('engine-worker-boot: WARN fetch failed ' + rel + ': ' + e);
 		}
+		done++;
+		if (done === relPaths.length || done - lastReport >= 4) {
+			lastReport = done;
+			self.postMessage('engine-worker-boot: engine asset progress ' + done + '/' + relPaths.length
+				+ ' (' + bytes + ' bytes)');
+		}
 	});
-	await Promise.all(tasks);
 	self.postMessage('engine-worker-boot: fetched ' + self.__engineAssets.size
 		+ ' engine assets (' + Array.from(self.__engineAssets.values()).reduce((a, b) => a + b.byteLength, 0) + ' bytes)');
 }
@@ -235,6 +265,59 @@ async function w3FetchEngineAssets() {
 self.__wewarResourcePaths = [];
 self.__wewarResourceMap = new Map();
 self.__wewarResourceBytes = new Map();
+const WEWAR_REMOTE_PRELOAD_EXACT = [
+	'Fonts/wewar-ui.fnt',
+	'Fonts/wewar-ui.png',
+	'UI/WorldEditStrings.txt',
+	'UI/WorldEditGameStrings.txt',
+	'UI/MiscData.txt',
+	'UI/war3skins.txt',
+	'UI/SkinMetaData.slk',
+	'UI/FrameDef/UI/ConsoleUI.fdf',
+	'UI/FrameDef/UI/EscMenuTemplates.fdf',
+	'UI/FrameDef/UI/ResourceBar.fdf',
+	'UI/FrameDef/SmashConsole.fdf',
+	'UI/FrameDef/SmashTemplates.fdf',
+	'UI/SoundInfo/UISounds.slk',
+	'UI/SoundInfo/AmbienceSounds.slk',
+	'Units/UnitData.slk',
+	'Units/UnitUI.slk',
+	'Units/UnitBalance.slk',
+	'Units/UnitWeapons.slk',
+	'Units/UnitAbilities.slk',
+	'Units/UnitMetaData.slk',
+	'Units/UnitSkin.txt',
+	'Units/HumanUnitFunc.txt',
+	'Units/HumanUnitStrings.txt',
+	'Units/OrcUnitFunc.txt',
+	'Units/OrcUnitStrings.txt',
+	'Units/UndeadUnitFunc.txt',
+	'Units/UndeadUnitStrings.txt',
+	'Units/NightElfUnitFunc.txt',
+	'Units/NightElfUnitStrings.txt',
+	'Units/NeutralUnitFunc.txt',
+	'Units/NeutralUnitStrings.txt',
+	'Units/CampaignUnitFunc.txt',
+	'Units/CampaignUnitStrings.txt',
+	'Units/ItemData.slk',
+	'Units/ItemFunc.txt',
+	'Units/ItemStrings.txt',
+	'Units/ItemSkin.txt',
+	'Units/DestructableData.slk',
+	'Units/DestructableSkin.txt',
+	'Units/AbilityData.slk',
+	'Units/AbilityFunc.txt',
+	'Units/AbilityStrings.txt',
+	'Units/AbilityBuffData.slk',
+	'Units/AbilityBuffFunc.txt',
+	'Units/AbilityBuffStrings.txt',
+	'Doodads/Doodads.slk',
+	'Doodads/DoodadSkins.txt',
+	'TerrainArt/Terrain.slk',
+	'TerrainArt/CliffTypes.slk',
+	'TerrainArt/Water.slk',
+	'Splats/UberSplatData.slk',
+];
 function normalizeWeWarResourcePath(path) {
 	return String(path || '').replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
 }
@@ -257,6 +340,66 @@ async function w3FetchRemoteResourceManifest() {
 	catch (error) {
 		self.postMessage('engine-worker-boot: remote resource manifest failed: ' + error);
 	}
+}
+function w3SelectRemotePreloadResources() {
+	const selected = [];
+	const seen = new Set();
+	const add = (path) => {
+		const canonical = self.__wewarResourceMap.get(normalizeWeWarResourcePath(path));
+		if (!canonical) return;
+		const key = normalizeWeWarResourcePath(canonical);
+		if (seen.has(key)) return;
+		seen.add(key);
+		selected.push(canonical);
+	};
+	for (const path of WEWAR_REMOTE_PRELOAD_EXACT) add(path);
+	for (const path of self.__wewarResourcePaths) {
+		if (selected.length >= 220) break;
+		const lower = normalizeWeWarResourcePath(path);
+		if (!/\.(txt|slk|fdf|toc|fnt)$/i.test(lower)) continue;
+		if (!/^(ui|units|doodads|terrainart|splats|fonts)\//.test(lower)) continue;
+		add(path);
+	}
+	return selected;
+}
+async function w3FetchRemoteResourceAsync(canonical) {
+	const key = normalizeWeWarResourcePath(canonical);
+	if (self.__wewarResourceBytes.has(key)) return self.__wewarResourceBytes.get(key).byteLength;
+	const response = await fetch('/api/game-assets/file?path=' + encodeURIComponent(canonical), { cache: 'default' });
+	if (!response.ok) throw new Error('HTTP ' + response.status);
+	const buffer = await response.arrayBuffer();
+	const bytes = new Int8Array(buffer);
+	self.__wewarResourceBytes.set(key, bytes);
+	return bytes.byteLength;
+}
+async function w3PreloadRemoteCriticalResources() {
+	const selected = w3SelectRemotePreloadResources();
+	if (!selected.length) {
+		self.postMessage('engine-worker-boot: no remote critical resources selected');
+		return;
+	}
+	let done = 0;
+	let bytes = 0;
+	let loaded = 0;
+	let lastReport = 0;
+	const concurrency = w3BootNumberParam('remoteResourceConcurrency', 8, 2, 16);
+	await w3RunLimited(selected, concurrency, async (canonical) => {
+		try {
+			const byteLength = await w3FetchRemoteResourceAsync(canonical);
+			bytes += byteLength;
+			loaded++;
+		}
+		catch (error) {
+			self.postMessage('engine-worker-boot: WARN remote prefetch failed ' + canonical + ': ' + error);
+		}
+		done++;
+		if (done === selected.length || done - lastReport >= 6) {
+			lastReport = done;
+			self.postMessage('engine-worker-boot: remote critical progress ' + done + '/' + selected.length
+				+ ' (' + bytes + ' bytes)');
+		}
+	});
+	self.postMessage('engine-worker-boot: prefetched ' + loaded + ' remote resources (' + bytes + ' bytes)');
 }
 self.__wewarHasResource = function(path) {
 	return self.__wewarResourceMap.has(normalizeWeWarResourcePath(path));
@@ -312,7 +455,7 @@ Promise.all([
 	self.Gdx({ locateFile: (path) => 'scripts/' + path }),
 	w3InitOpfs(),
 	w3FetchEngineAssets(),
-	w3FetchRemoteResourceManifest(),
+	w3FetchRemoteResourceManifest().then(() => w3PreloadRemoteCriticalResources()),
 ])
 	.then(([gdxInstance]) => {
 		self.Gdx = gdxInstance;
