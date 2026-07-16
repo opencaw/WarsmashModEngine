@@ -200,6 +200,13 @@ function w3BootNumberParam(name, fallback, min, max) {
 	catch (e) {}
 	return fallback;
 }
+function w3LikelyConstrainedClient() {
+	const ua = (navigator.userAgent || '').toLowerCase();
+	const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+	return /android|iphone|ipad|ipod|mobile/.test(ua)
+		|| Boolean(connection && connection.saveData)
+		|| Boolean(connection && /(^|-)2g$/.test(String(connection.effectiveType || '')));
+}
 async function w3RunLimited(items, limit, worker) {
 	let next = 0;
 	const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
@@ -344,7 +351,10 @@ async function w3FetchRemoteResourceManifest() {
 function w3SelectRemotePreloadResources() {
 	const selected = [];
 	const seen = new Set();
+	const limit = w3BootNumberParam('remoteResourcePreloadLimit', w3LikelyConstrainedClient() ? 72 : 220, 0, 220);
+	if (limit <= 0) return selected;
 	const add = (path) => {
+		if (selected.length >= limit) return;
 		const canonical = self.__wewarResourceMap.get(normalizeWeWarResourcePath(path));
 		if (!canonical) return;
 		const key = normalizeWeWarResourcePath(canonical);
@@ -354,7 +364,7 @@ function w3SelectRemotePreloadResources() {
 	};
 	for (const path of WEWAR_REMOTE_PRELOAD_EXACT) add(path);
 	for (const path of self.__wewarResourcePaths) {
-		if (selected.length >= 220) break;
+		if (selected.length >= limit) break;
 		const lower = normalizeWeWarResourcePath(path);
 		if (!/\.(txt|slk|fdf|toc|fnt)$/i.test(lower)) continue;
 		if (!/^(ui|units|doodads|terrainart|splats|fonts)\//.test(lower)) continue;
@@ -382,7 +392,7 @@ async function w3PreloadRemoteCriticalResources() {
 	let bytes = 0;
 	let loaded = 0;
 	let lastReport = 0;
-	const concurrency = w3BootNumberParam('remoteResourceConcurrency', 8, 2, 16);
+	const concurrency = w3BootNumberParam('remoteResourceConcurrency', w3LikelyConstrainedClient() ? 2 : 6, 1, 12);
 	await w3RunLimited(selected, concurrency, async (canonical) => {
 		try {
 			const byteLength = await w3FetchRemoteResourceAsync(canonical);
@@ -400,6 +410,14 @@ async function w3PreloadRemoteCriticalResources() {
 		}
 	});
 	self.postMessage('engine-worker-boot: prefetched ' + loaded + ' remote resources (' + bytes + ' bytes)');
+}
+function w3StartRemotePreloadInBackground() {
+	const delay = w3LikelyConstrainedClient() ? 1500 : 0;
+	self.postMessage('engine-worker-boot: remote critical prefetch scheduled in background');
+	setTimeout(() => {
+		w3PreloadRemoteCriticalResources()
+			.catch((error) => self.postMessage('engine-worker-boot: WARN remote background prefetch failed: ' + error));
+	}, delay);
 }
 self.__wewarHasResource = function(path) {
 	return self.__wewarResourceMap.has(normalizeWeWarResourcePath(path));
@@ -455,7 +473,7 @@ Promise.all([
 	self.Gdx({ locateFile: (path) => 'scripts/' + path }),
 	w3InitOpfs(),
 	w3FetchEngineAssets(),
-	w3FetchRemoteResourceManifest().then(() => w3PreloadRemoteCriticalResources()),
+	w3FetchRemoteResourceManifest().then(() => w3StartRemotePreloadInBackground()),
 ])
 	.then(([gdxInstance]) => {
 		self.Gdx = gdxInstance;

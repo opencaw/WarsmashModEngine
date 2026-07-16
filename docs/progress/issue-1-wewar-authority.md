@@ -120,3 +120,38 @@
 
 - 当前预取策略没有解析地图实体清单来提前预取对应模型和贴图；模型、纹理和声音仍由引擎按需读取。
 - 预取数量上限暂定 220，后续需要根据真实手机冷启动耗时继续调参。
+
+## 2026-07-17 补充：远端预取不能阻塞手机进图
+
+### 遇到的问题
+
+1. 远端关键资源预取被接在启动 `Promise.all` 内，手机必须等预取全部完成后才进入 engine bundle。
+2. 手机端实际反馈 100 多秒仍卡在最后加载阶段，说明 213 个资源的启动前预取在移动端不可接受。
+
+### 已确认的证据
+
+- worker boot 中 `w3FetchRemoteResourceManifest().then(() => w3PreloadRemoteCriticalResources())` 会把预取 Promise 返回给启动等待链路。
+- 修改前验证预取 213 个资源；修改后移动端参数验证只后台预取 72 个资源，且 `gdx.wasm module instantiated` 和 `engine bundle loaded` 不再等待预取完成。
+- 新验证 console 显示 `remote critical prefetch scheduled in background`，随后出现预取进度，同时引擎继续启动并最终 `setScreen(WarsmashGdxMapScreen)`。
+
+### 尝试过的方案
+
+- 保留 manifest 等待，避免引擎启动后找不到远端资源路径。
+- 把字节预取改成 `setTimeout` 后台任务，并捕获异常只写 WARN。
+- 根据移动端、触控、省流量或弱网信号调整默认预取上限和并发。
+
+### 最终处理
+
+- `w3StartRemotePreloadInBackground()` 调度远端预取，但不把预取 Promise 返回给启动等待链路。
+- 受限客户端默认 `remoteResourcePreloadLimit=72`、`remoteResourceConcurrency=2`；桌面默认仍可更积极预取。
+- worker script 仍支持通过 URL 参数覆盖预取数量和并发，便于后续现场调参。
+
+### 验证结果
+
+- `node --check html/webapp-src/engine-worker-boot.js` 通过。
+- `./gradlew :html:buildEngineWorker` 通过。
+- 移动端参数验证 console 无 error/warning，并进入 `WarsmashGdxMapScreen`。
+
+### 未完成边界
+
+- 后台预取仍可能和首屏同步资源请求竞争网络；如果真实手机仍慢，应进一步延迟后台预取，或改为引擎进入地图后再按实体清单预取。
