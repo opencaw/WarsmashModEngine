@@ -558,6 +558,9 @@ public final class AuthoritativeReplicaController {
 			this.viewer.spawnAuthoritativeTextTag(source, event.getFloat("x", 0), event.getFloat("y", 0),
 					event.getFloat("z", 0), detail);
 			break;
+		case "COMMAND_ERROR":
+			this.viewer.getCommandErrorListener().showInterfaceError(this.viewer.getLocalPlayerIndex(), detail);
+			break;
 		case "UNIT_REPOSITIONED":
 			if (source != null) {
 				final RenderUnit render = this.viewer.getRenderPeer(source);

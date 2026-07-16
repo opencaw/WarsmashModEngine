@@ -9,23 +9,22 @@ import com.etheller.warsmash.parsers.fdf.DynamicFontGeneratorHolder;
 import com.etheller.warsmash.parsers.fdf.FontGeneratorHolder;
 import com.etheller.warsmash.parsers.fdf.FontParameter;
 import com.etheller.warsmash.units.Element;
+import com.etheller.warsmash.util.DataSourceFileHandle;
 
 /**
- * Web stub for {@link DynamicFontGeneratorHolder}. Returns libgdx's built-in
- * default BitmapFont (the Liberation-Sans-derived {@code lsans-15} atlas that
- * already ships with the web build's copied assets) for every font name and
- * size.
- *
- * <p>This is the bare-minimum implementation that unblocks {@code MenuUI}
- * construction on web — the text won't look like classic WC3 yet, but every
- * layout and click target becomes reachable. Proper pre-baked BitmapFonts
- * matching the skin's FRIZQT__/MORPHEUS/etc. TTFs come in a follow-up.
+ * Web backing for {@link DynamicFontGeneratorHolder}. TeaVM cannot use the
+ * native FreeType path, so the web build loads a pre-baked BitmapFont from the
+ * mounted resource directory when available and falls back to libGDX's built-in
+ * default BitmapFont otherwise.
  *
  * <p>Crucially, this file contains zero {@code gdx.graphics.g2d.freetype.*}
  * references, so installing it on web keeps FreeType entirely off the
  * reachability graph.
  */
 final class WebDynamicFontGeneratorHolder implements DynamicFontGeneratorHolder {
+	private static final String WEB_UI_FONT = "Fonts/wewar-ui.fnt";
+	private static final String WEB_UI_FONT_IMAGE = "Fonts/wewar-ui.png";
+
 	private final DataSource dataSource;
 	private final Element skin;
 	private final Map<String, FontGeneratorHolder> fontNameToGenerator = new HashMap<>();
@@ -39,7 +38,7 @@ final class WebDynamicFontGeneratorHolder implements DynamicFontGeneratorHolder 
 	public FontGeneratorHolder getFontGenerator(final String font) {
 		FontGeneratorHolder holder = this.fontNameToGenerator.get(font);
 		if (holder == null) {
-			holder = new StubHolder();
+			holder = new WebBitmapFontHolder(this.dataSource);
 			this.fontNameToGenerator.put(font, holder);
 		}
 		return holder;
@@ -53,22 +52,32 @@ final class WebDynamicFontGeneratorHolder implements DynamicFontGeneratorHolder 
 		this.fontNameToGenerator.clear();
 	}
 
-	/**
-	 * Placeholder: uses libgdx's built-in default BitmapFont for every request.
-	 * {@code new BitmapFont()} loads {@code com/badlogic/gdx/utils/lsans-15.fnt},
-	 * which is already in the web build's classpath / copied-assets set. The
-	 * {@code parameter.size} is currently ignored — libgdx's default BitmapFont
-	 * is fixed-size; swap in per-size pre-baked fonts here once we ship them.
-	 */
-	private static final class StubHolder implements FontGeneratorHolder {
+	private static final class WebBitmapFontHolder implements FontGeneratorHolder {
+		private final DataSource dataSource;
 		private BitmapFont defaultFont;
+
+		private WebBitmapFontHolder(final DataSource dataSource) {
+			this.dataSource = dataSource;
+		}
 
 		@Override
 		public BitmapFont generateFont(final FontParameter parameter) {
 			if (this.defaultFont == null) {
-				this.defaultFont = new BitmapFont();
+				this.defaultFont = createFont();
 			}
 			return this.defaultFont;
+		}
+
+		private BitmapFont createFont() {
+			if (this.dataSource.has(WEB_UI_FONT) && this.dataSource.has(WEB_UI_FONT_IMAGE)) {
+				try {
+					return new BitmapFont(new DataSourceFileHandle(this.dataSource, WEB_UI_FONT),
+							new DataSourceFileHandle(this.dataSource, WEB_UI_FONT_IMAGE), false);
+				}
+				catch (final Throwable ignored) {
+				}
+			}
+			return new BitmapFont();
 		}
 
 		@Override
