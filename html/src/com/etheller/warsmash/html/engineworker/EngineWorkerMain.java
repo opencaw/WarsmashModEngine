@@ -58,7 +58,7 @@ public final class EngineWorkerMain {
 	private static boolean authoritativeReplicaRequested;
 	private static com.etheller.warsmash.viewer5.handlers.w3x.AuthoritativeReplicaController activeReplica;
 	private static com.etheller.warsmash.viewer5.handlers.w3x.War3MapViewer pendingReplicaViewer;
-	private static final int MAX_PENDING_AUTHORITY_SNAPSHOTS = 512;
+	private static final int MAX_PENDING_AUTHORITY_SNAPSHOTS = 2;
 	private static final java.util.List<String> pendingAuthoritySnapshots = new java.util.ArrayList<>();
 	private static boolean pendingAuthorityHasFullSnapshot;
 
@@ -581,15 +581,22 @@ public final class EngineWorkerMain {
 							.getBoolean("full", false);
 					if (fullSnapshot) {
 						// A full snapshot is the only safe base for the following deltas. Map
-						// initialization can outlive the old 64-message queue, which used to
-						// evict this base and leave unchanged state at editor defaults.
+						// initialization can outlive high-frequency network ticks, so keep only
+						// this base plus the latest delta instead of replaying stale startup
+						// history before the first rendered frame.
 						pendingAuthoritySnapshots.clear();
 						pendingAuthorityHasFullSnapshot = true;
 					}
 					else if (pendingAuthoritySnapshots.size() >= MAX_PENDING_AUTHORITY_SNAPSHOTS) {
-						// Keep the full base at index zero while bounding startup memory.
-						pendingAuthoritySnapshots.remove(pendingAuthorityHasFullSnapshot
-								&& pendingAuthoritySnapshots.size() > 1 ? 1 : 0);
+						// Keep the full base at index zero while replacing stale deltas with
+						// the newest server state. If no full base has arrived yet, retain
+						// only the latest delta as a temporary fallback.
+						if (pendingAuthorityHasFullSnapshot && pendingAuthoritySnapshots.size() > 1) {
+							pendingAuthoritySnapshots.remove(1);
+						}
+						else {
+							pendingAuthoritySnapshots.clear();
+						}
 					}
 					pendingAuthoritySnapshots.add(json);
 				}
