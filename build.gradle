@@ -42,6 +42,8 @@ project(":server") {
 
     dependencies {
         implementation project(":shared")
+        implementation project(":core")
+        implementation "org.luaj:luaj-jse:3.0.1"
         api "com.thoughtworks.xstream:xstream:$xstreamVersion"
         api "commons-codec:commons-codec:1.9"
     }

@@ -4,6 +4,7 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.channels.SeekableByteChannel;
 import java.util.ArrayList;
 import java.util.List;
@@ -49,6 +50,8 @@ import com.etheller.warsmash.parsers.fdf.frames.UIFrame;
 import com.etheller.warsmash.parsers.jass.Jass2;
 import com.etheller.warsmash.parsers.jass.Jass2.RootFrameListener;
 import com.etheller.warsmash.parsers.w3x.War3Map;
+import com.etheller.warsmash.parsers.w3x.War3MapData;
+import com.etheller.warsmash.parsers.wewar.WeWarMapData;
 import com.etheller.warsmash.parsers.w3x.objectdata.Warcraft3MapObjectData;
 import com.etheller.warsmash.parsers.w3x.w3i.War3MapW3i;
 import com.etheller.warsmash.parsers.w3x.w3i.War3MapW3iFlags;
@@ -1709,7 +1712,7 @@ public class MenuUI {
 			viewer.enableAudio();
 		}
 		try {
-			final War3Map map = War3MapViewer.beginLoadingMapFromDataSource(codebase, mapFilename);
+			final War3MapData map = openRuntimeMap(codebase, mapFilename);
 			final War3MapW3i mapInfo = map.readMapInformation();
 			final DataTable worldEditData = viewer.loadWorldEditData(map);
 			final WTS wts = viewer.preloadWTS(map);
@@ -1811,7 +1814,7 @@ public class MenuUI {
 	}
 
 	private void loadAndCacheMapConfigs(final String mapFilename) throws IOException {
-		final War3Map map = War3MapViewer.beginLoadingMapFromDataSource(MenuUI.this.dataSource, mapFilename);
+		final War3MapData map = openRuntimeMap(MenuUI.this.dataSource, mapFilename);
 		final War3MapW3i mapInfo = map.readMapInformation();
 		final WTS wtsFile = Warcraft3MapObjectData.loadWTS(map);
 		MenuUI.this.rootFrame.setMapStrings(wtsFile);
@@ -1823,6 +1826,23 @@ public class MenuUI {
 		Jass2.loadConfig(map, MenuUI.this.uiViewport, MenuUI.this.uiScene, MenuUI.this.rootFrame, war3MapConfig,
 				WarsmashConstants.JASS_FILE_LIST).config();
 		MenuUI.this.currentMapConfig = war3MapConfig;
+	}
+
+	private static War3MapData openRuntimeMap(final DataSource dataSource, final String mapFilename)
+			throws IOException {
+		final String lower = mapFilename.toLowerCase(java.util.Locale.ROOT);
+		if (lower.endsWith(".wewar.json") || lower.endsWith(".wewar-map")) {
+			final ByteBuffer source = dataSource.read(mapFilename);
+			if (source == null) {
+				throw new IOException("Missing WeWar map: " + mapFilename);
+			}
+			final ByteBuffer bytes = source.duplicate();
+			bytes.position(0);
+			final byte[] jsonBytes = new byte[bytes.remaining()];
+			bytes.get(jsonBytes);
+			return WeWarMapData.fromJson(dataSource, new String(jsonBytes, StandardCharsets.UTF_8));
+		}
+		return War3MapViewer.beginLoadingMapFromDataSource(dataSource, mapFilename);
 	}
 
 	private void setCurrentProfile(final String selectedProfileName) {
@@ -2619,12 +2639,12 @@ public class MenuUI {
 	private static final class LoadingMap {
 
 		private final War3MapViewer viewer;
-		private final War3Map map;
+		private final War3MapData map;
 		private final War3MapW3i mapInfo;
 
 		private MapLoader activeMapLoader = null;
 
-		public LoadingMap(final War3MapViewer viewer, final War3Map map, final War3MapW3i mapInfo) {
+		public LoadingMap(final War3MapViewer viewer, final War3MapData map, final War3MapW3i mapInfo) {
 			this.viewer = viewer;
 			this.map = map;
 			this.mapInfo = mapInfo;

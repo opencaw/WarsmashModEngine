@@ -33,7 +33,7 @@ import mpq.MPQException;
 /**
  * Warcraft 3 map (W3X and W3M).
  */
-public class War3Map implements DataSource {
+public class War3Map implements War3MapData {
 
 	private CompoundDataSource baseDataSource;
 	private DataSource dataSource;

@@ -6,6 +6,15 @@ sourceCompatibility = 1.17
 
 sourceSets.main.java.srcDirs = [ "src/" ]
 sourceSets.main.resources.srcDirs = [ "src/" ]
+sourceSets.test.java.srcDirs = [ "test/" ]
+
+dependencies {
+    testImplementation "org.junit.jupiter:junit-jupiter:5.10.2"
+}
+
+tasks.withType(Test).configureEach {
+    useJUnitPlatform()
+}
 
 project.ext.mainClassName = "com.etheller.warsmash.networking.WarsmashServer"
 
@@ -31,6 +40,21 @@ task dist(type: Jar) {
         attributes 'Main-Class': project.mainClassName
     }
 }
+
+task authorityDist(type: Jar) {
+    archiveBaseName = 'wewar-authority'
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    from files(sourceSets.main.output.classesDirs)
+    from files(sourceSets.main.output.resourcesDir)
+    from { configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) } }
+    exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA'
+
+    manifest {
+        attributes 'Main-Class': 'com.etheller.warsmash.networking.authority.WeWarAuthorityMain'
+    }
+}
+
+authorityDist.dependsOn classes, ':core:jar', ':shared:jar', ':fdfparser:jar', ':jassparser:jar'
 
 dist.dependsOn classes
 

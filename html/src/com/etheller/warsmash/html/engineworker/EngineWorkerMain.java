@@ -1,5 +1,7 @@
 package com.etheller.warsmash.html.engineworker;
 
+import java.nio.charset.StandardCharsets;
+
 import org.teavm.interop.Async;
 import org.teavm.interop.AsyncCallback;
 import org.teavm.jso.JSBody;
@@ -49,6 +51,16 @@ public final class EngineWorkerMain {
 	private static ShapeRenderer shapes;
 	private static Texture proceduralTexture;
 	private static JSObject offscreenCanvasRef;
+	private static InMemoryDataSource weWarMapSource;
+	private static com.etheller.warsmash.WarsmashGdxMenuScreen realMenuScreen;
+	private static String pendingWeWarMapJson;
+	private static int pendingWeWarLocalPlayerIndex;
+	private static boolean authoritativeReplicaRequested;
+	private static com.etheller.warsmash.viewer5.handlers.w3x.AuthoritativeReplicaController activeReplica;
+	private static com.etheller.warsmash.viewer5.handlers.w3x.War3MapViewer pendingReplicaViewer;
+	private static final int MAX_PENDING_AUTHORITY_SNAPSHOTS = 512;
+	private static final java.util.List<String> pendingAuthoritySnapshots = new java.util.ArrayList<>();
+	private static boolean pendingAuthorityHasFullSnapshot;
 
 	private EngineWorkerMain() {
 	}
@@ -114,6 +126,7 @@ public final class EngineWorkerMain {
 			app.getConfig();
 
 			input = new WorkerInput();
+			input.initializePointer(cssW / 2, cssH / 2);
 			Gdx.input = input;
 			registerEventHandlers();
 
@@ -164,12 +177,19 @@ public final class EngineWorkerMain {
 	private static double hue;
 
 	private static boolean frameErrorReported;
+	private static double lastStatsPostedMs;
 
 	private static void renderFrame(final double timestampMs) {
 		try {
 			graphics.onFrame(timestampMs);
+			if ((timestampMs - lastStatsPostedMs) >= 500) {
+				lastStatsPostedMs = timestampMs;
+				postEngineStats(graphics.getFramesPerSecond());
+			}
 			input.processEvents((long) (timestampMs * 1_000_000L));
 			app.runPending();
+			activatePendingReplica();
+			dispatchPendingWeWarMap();
 
 			// Logical dims here; HiDpiWebGL30 scales to back buffer.
 			Gdx.gl.glViewport(0, 0, graphics.getWidth(), graphics.getHeight());
@@ -215,10 +235,11 @@ public final class EngineWorkerMain {
 	private static void openMpqDataSources() {
 		final String[] available = OpfsBridge.findMpqFiles();
 		if (available.length == 0) {
-			postMessage("engine-worker: no MPQs in /w3 — re-upload via main page to enable engine-worker MPQ reads");
-			return;
+			postMessage("engine-worker: no MPQs in /w3 — using platform resource service when available");
 		}
-		postMessage("engine-worker: /w3 has " + available.length + " .mpq files; mounting main 4 in priority order");
+		else {
+			postMessage("engine-worker: /w3 has " + available.length + " .mpq files; mounting main 4 in priority order");
+		}
 
 		final java.util.List<DataSource> sources = new java.util.ArrayList<>();
 		for (final String wanted : MAIN_MPQS) {
@@ -240,11 +261,6 @@ public final class EngineWorkerMain {
 				postMessage("engine-worker:   " + mpqPath + ": OPEN FAILED — " + t);
 			}
 		}
-		if (sources.isEmpty()) {
-			postMessage("engine-worker: no main MPQs mounted; Gdx.files stays unset");
-			return;
-		}
-
 		// Engine-internal assets first (warsmash.ini, ability JSONs, etc.) —
 		// the gdx-teavm asset bundle equivalent for our worker. Fetched in
 		// engine-worker-boot.js via the preload.txt manifest.
@@ -255,17 +271,24 @@ public final class EngineWorkerMain {
 		// into an in-memory layer so War3Map / MapListContainer can open them
 		// without async-await machinery. Bytes are tens of MB total at most;
 		// negligible next to the existing main-thread preload we're replacing.
-		final InMemoryDataSource looseMaps = preloadLooseMaps();
+		final InMemoryDataSource looseMaps = sources.isEmpty() ? null : preloadLooseMaps();
+		final RemoteResourceDataSource remoteResources = new RemoteResourceDataSource();
 		final java.util.List<DataSource> all = new java.util.ArrayList<>();
 		if (engineAssets != null) all.add(engineAssets);
 		all.addAll(sources);
+		if (remoteResources.isAvailable()) {
+			all.add(remoteResources);
+		}
 		if (looseMaps != null) {
 			all.add(looseMaps);
 		}
+		weWarMapSource = new InMemoryDataSource(new java.util.LinkedHashMap<>());
+		all.add(weWarMapSource);
 		final DataSource compound = (all.size() == 1) ? all.get(0) : new CompoundDataSource(all);
 		gameDataSource = compound;
 		Gdx.files = new WorkerFiles(compound);
 		postMessage("engine-worker: Gdx.files wired (" + sources.size() + " MPQs"
+				+ (remoteResources.isAvailable() ? " + " + remoteResources.getListfile().size() + " remote resources" : "")
 				+ (looseMaps == null ? "" : " + " + looseMaps.getListfile().size() + " loose files") + ")");
 	}
 
@@ -300,9 +323,11 @@ public final class EngineWorkerMain {
 			try (java.io.InputStream in = Gdx.files.internal("warsmash.ini").read()) {
 				warsmashIni.readTXT(in, true);
 			}
-			realEngine.setScreen(new com.etheller.warsmash.WarsmashGdxMenuScreen(
-					warsmashIni, realEngine, gameDataSource));
+			realMenuScreen = new com.etheller.warsmash.WarsmashGdxMenuScreen(
+					warsmashIni, realEngine, gameDataSource);
+			realEngine.setScreen(realMenuScreen);
 			postMessage("engine-worker: setScreen(WarsmashGdxMenuScreen) returned");
+			dispatchPendingWeWarMap();
 		}
 		catch (final Throwable t) {
 			postMessage("engine-worker: real-menu launch FAILED — " + t);
@@ -319,6 +344,18 @@ public final class EngineWorkerMain {
 			postMessage("engine-worker: calling realEngine.create()...");
 			realEngine.create();
 			postMessage("engine-worker: create() returned cleanly");
+			com.etheller.warsmash.MapScreenFactory.register((viewer, screenManager, menuScreen, uiOrderListener) -> {
+				if (!authoritativeReplicaRequested) {
+					return new com.etheller.warsmash.WarsmashGdxMapScreen(viewer, screenManager, menuScreen,
+							uiOrderListener);
+				}
+				// MapScreen.show() initializes render type data and creates placed units.
+				// The factory itself runs before show(), so enabling the replica here would
+				// apply the first network snapshot against a half-built viewer.
+				pendingReplicaViewer = viewer;
+				return new com.etheller.warsmash.WarsmashGdxMapScreen(viewer, screenManager, menuScreen,
+						new AuthoritativeReplicaOrderListener(viewer));
+			});
 		}
 		catch (final Throwable t) {
 			postMessage("engine-worker: real-engine boot FAILED — " + t);
@@ -445,6 +482,9 @@ public final class EngineWorkerMain {
 	@JSBody(params = { "msg" }, script = "self.postMessage(msg);")
 	public static native void postMessage(String msg);
 
+	@JSBody(params = { "fps" }, script = "self.postMessage({kind:'wewar-engine-stats', fps:fps});")
+	private static native void postEngineStats(int fps);
+
 	/**
 	 * Hooks into the early message buffer set up by engine-worker-boot.js.
 	 * Direct {@code self.addEventListener('message', ...)} won't catch the
@@ -460,6 +500,8 @@ public final class EngineWorkerMain {
 					+ "  if (d.kind === 'key')     { if (self.__onKey)     self.__onKey(d.name, d.keycode|0, d.ch || ''); return; }"
 					+ "  if (d.kind === 'scroll')  { if (self.__onScroll)  self.__onScroll(+d.dx, +d.dy); return; }"
 					+ "  if (d.kind === 'resize')  { if (self.__onResize)  self.__onResize(d.cssWidth|0, d.cssHeight|0, d.pixelWidth|0, d.pixelHeight|0); return; }"
+					+ "  if (d.kind === 'wewar-load-map') { if (self.__onWeWarMap) self.__onWeWarMap(String(d.json || ''), d.localPlayerIndex|0, d.authoritative === true); return; }"
+					+ "  if (d.kind === 'wewar-authority-snapshot') { if (self.__onWeWarSnapshot) self.__onWeWarSnapshot(JSON.stringify(d.snapshot || d)); return; }"
 					+ "});")
 	private static native void registerInitHandler(InitCallback cb);
 
@@ -483,6 +525,91 @@ public final class EngineWorkerMain {
 		});
 		setOnScroll((dx, dy) -> input.postScroll(dx, dy));
 		setOnResize(EngineWorkerMain::handleResize);
+		setOnWeWarMap(EngineWorkerMain::requestWeWarMap);
+		setOnWeWarSnapshot(EngineWorkerMain::requestAuthoritySnapshot);
+	}
+
+	private static void requestWeWarMap(final String json, final int localPlayerIndex, final boolean authoritative) {
+		if ((json == null) || json.trim().isEmpty()) {
+			postMessage("engine-worker: rejected empty wewar map");
+			return;
+		}
+		app.postRunnable(() -> {
+			try {
+				com.etheller.warsmash.parsers.wewar.WeWarMapData.fromJson(gameDataSource, json);
+				pendingWeWarMapJson = json;
+				pendingWeWarLocalPlayerIndex = Math.max(0, localPlayerIndex);
+				authoritativeReplicaRequested = authoritative;
+				activeReplica = null;
+				pendingReplicaViewer = null;
+				pendingAuthoritySnapshots.clear();
+				pendingAuthorityHasFullSnapshot = false;
+				postMessage("engine-worker: wewar map validated");
+				dispatchPendingWeWarMap();
+			}
+			catch (final Throwable t) {
+				postMessage("engine-worker: wewar map rejected — " + t);
+			}
+		});
+	}
+
+	private static void activatePendingReplica() {
+		if (pendingReplicaViewer == null) {
+			return;
+		}
+		final com.etheller.warsmash.viewer5.handlers.w3x.War3MapViewer viewer = pendingReplicaViewer;
+		pendingReplicaViewer = null;
+		activeReplica = viewer.enableAuthoritativeReplicaMode();
+		postMessage("engine-worker: replaying " + pendingAuthoritySnapshots.size()
+				+ " authority snapshots (full=" + pendingAuthorityHasFullSnapshot + ")");
+		for (final String snapshot : pendingAuthoritySnapshots) {
+			activeReplica.applySnapshot(snapshot);
+		}
+		pendingAuthoritySnapshots.clear();
+		pendingAuthorityHasFullSnapshot = false;
+		postMessage("engine-worker: authoritative render replica enabled after map UI initialization");
+	}
+
+	private static void requestAuthoritySnapshot(final String json) {
+		app.postRunnable(() -> {
+			try {
+				if (activeReplica != null) {
+					activeReplica.applySnapshot(json);
+				}
+				else {
+					final boolean fullSnapshot = new com.badlogic.gdx.utils.JsonReader().parse(json)
+							.getBoolean("full", false);
+					if (fullSnapshot) {
+						// A full snapshot is the only safe base for the following deltas. Map
+						// initialization can outlive the old 64-message queue, which used to
+						// evict this base and leave unchanged state at editor defaults.
+						pendingAuthoritySnapshots.clear();
+						pendingAuthorityHasFullSnapshot = true;
+					}
+					else if (pendingAuthoritySnapshots.size() >= MAX_PENDING_AUTHORITY_SNAPSHOTS) {
+						// Keep the full base at index zero while bounding startup memory.
+						pendingAuthoritySnapshots.remove(pendingAuthorityHasFullSnapshot
+								&& pendingAuthoritySnapshots.size() > 1 ? 1 : 0);
+					}
+					pendingAuthoritySnapshots.add(json);
+				}
+			}
+			catch (final Throwable t) {
+				postMessage("engine-worker: authority snapshot rejected — " + t);
+			}
+		});
+	}
+
+	private static void dispatchPendingWeWarMap() {
+		if ((pendingWeWarMapJson == null) || (weWarMapSource == null) || (realMenuScreen == null)
+				|| (realMenuScreen.getMenuUI() == null)) {
+			return;
+		}
+		final String json = pendingWeWarMapJson;
+		pendingWeWarMapJson = null;
+		weWarMapSource.put("runtime.wewar.json", json.getBytes(StandardCharsets.UTF_8));
+		postMessage("engine-worker: launching wewar map for local player " + pendingWeWarLocalPlayerIndex);
+		realMenuScreen.getMenuUI().startMap("runtime.wewar.json");
 	}
 
 	/**
@@ -530,6 +657,12 @@ public final class EngineWorkerMain {
 	@JSBody(params = { "fn" }, script = "self.__onScroll = fn;")
 	private static native void setOnScroll(ScrollHandler fn);
 
+	@JSBody(params = { "fn" }, script = "self.__onWeWarMap = fn;")
+	private static native void setOnWeWarMap(WeWarMapHandler fn);
+
+	@JSBody(params = { "fn" }, script = "self.__onWeWarSnapshot = fn;")
+	private static native void setOnWeWarSnapshot(WeWarSnapshotHandler fn);
+
 	@org.teavm.jso.JSFunctor
 	interface PointerHandler extends JSObject {
 		void accept(String name, int x, int y, int button);
@@ -543,6 +676,16 @@ public final class EngineWorkerMain {
 	@org.teavm.jso.JSFunctor
 	interface ScrollHandler extends JSObject {
 		void accept(float dx, float dy);
+	}
+
+	@org.teavm.jso.JSFunctor
+	interface WeWarMapHandler extends JSObject {
+		void accept(String json, int localPlayerIndex, boolean authoritative);
+	}
+
+	@org.teavm.jso.JSFunctor
+	interface WeWarSnapshotHandler extends JSObject {
+		void accept(String json);
 	}
 
 	/**

@@ -74,7 +74,10 @@ final class WorkerGraphics extends AbstractGraphics {
 		final long now = (long) (timestampMs * 1_000_000L);
 		if (this.lastFrameNanos != 0) {
 			final long deltaNanos = now - this.lastFrameNanos;
-			this.deltaTime = deltaNanos / 1_000_000_000f;
+			// Synchronous map/resource loading can block the worker for many seconds.
+			// Feeding that wall-clock gap into camera movement and animation advances
+			// the first game frame by an entire loading screen.
+			this.deltaTime = Math.min(deltaNanos / 1_000_000_000f, 0.1f);
 			this.fpsAccumNanos += deltaNanos;
 			this.framesThisSecond++;
 			if (this.fpsAccumNanos >= 1_000_000_000L) {

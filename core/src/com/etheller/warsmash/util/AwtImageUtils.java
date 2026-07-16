@@ -108,7 +108,19 @@ public final class AwtImageUtils {
 	}
 
 	public static RgbaImage bufferedImageToRgbaImage(final BufferedImage image) {
-		return RgbaImage.fromPixmap(bufferedImageToPixmap(image));
+		final int width = image.getWidth();
+		final int height = image.getHeight();
+		final int[] pixels = new int[width * height];
+		image.getRGB(0, 0, width, height, pixels, 0, width);
+		final ByteBuffer rgba = ByteBuffer.allocateDirect(width * height * BYTES_PER_PIXEL);
+		for (final int argb : pixels) {
+			rgba.put((byte) ((argb >>> 16) & 0xFF));
+			rgba.put((byte) ((argb >>> 8) & 0xFF));
+			rgba.put((byte) (argb & 0xFF));
+			rgba.put((byte) ((argb >>> 24) & 0xFF));
+		}
+		rgba.flip();
+		return new RgbaImage(width, height, rgba);
 	}
 
 	public static AnyExtensionImage getAnyExtensionImageFixRGB(final DataSource dataSource, final String path,

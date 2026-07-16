@@ -325,6 +325,10 @@ public class War3MapW3i {
 		return this.version;
 	}
 
+	public void setVersion(final int version) {
+		this.version = version;
+	}
+
 	public int getSaves() {
 		return this.saves;
 	}
@@ -337,16 +341,32 @@ public class War3MapW3i {
 		return this.name;
 	}
 
+	public void setName(final String name) {
+		this.name = name;
+	}
+
 	public String getAuthor() {
 		return this.author;
+	}
+
+	public void setAuthor(final String author) {
+		this.author = author;
 	}
 
 	public String getDescription() {
 		return this.description;
 	}
 
+	public void setDescription(final String description) {
+		this.description = description;
+	}
+
 	public String getRecommendedPlayers() {
 		return this.recommendedPlayers;
+	}
+
+	public void setRecommendedPlayers(final String recommendedPlayers) {
+		this.recommendedPlayers = recommendedPlayers;
 	}
 
 	public float[] getCameraBounds() {
@@ -365,28 +385,56 @@ public class War3MapW3i {
 		return this.flags;
 	}
 
+	public void setFlags(final long flags) {
+		this.flags = flags;
+	}
+
 	public char getTileset() {
 		return this.tileset;
+	}
+
+	public void setTileset(final char tileset) {
+		this.tileset = tileset;
 	}
 
 	public int getCampaignBackground() {
 		return this.campaignBackground;
 	}
 
+	public void setCampaignBackground(final int campaignBackground) {
+		this.campaignBackground = campaignBackground;
+	}
+
 	public String getLoadingScreenModel() {
 		return this.loadingScreenModel;
+	}
+
+	public void setLoadingScreenModel(final String loadingScreenModel) {
+		this.loadingScreenModel = loadingScreenModel;
 	}
 
 	public String getLoadingScreenText() {
 		return this.loadingScreenText;
 	}
 
+	public void setLoadingScreenText(final String loadingScreenText) {
+		this.loadingScreenText = loadingScreenText;
+	}
+
 	public String getLoadingScreenTitle() {
 		return this.loadingScreenTitle;
 	}
 
+	public void setLoadingScreenTitle(final String loadingScreenTitle) {
+		this.loadingScreenTitle = loadingScreenTitle;
+	}
+
 	public String getLoadingScreenSubtitle() {
 		return this.loadingScreenSubtitle;
+	}
+
+	public void setLoadingScreenSubtitle(final String loadingScreenSubtitle) {
+		this.loadingScreenSubtitle = loadingScreenSubtitle;
 	}
 
 	public int getGameDataSet() {
@@ -401,16 +449,32 @@ public class War3MapW3i {
 		return this.prologueScreenModel;
 	}
 
+	public void setPrologueScreenModel(final String prologueScreenModel) {
+		this.prologueScreenModel = prologueScreenModel;
+	}
+
 	public String getPrologueScreenText() {
 		return this.prologueScreenText;
+	}
+
+	public void setPrologueScreenText(final String prologueScreenText) {
+		this.prologueScreenText = prologueScreenText;
 	}
 
 	public String getPrologueScreenTitle() {
 		return this.prologueScreenTitle;
 	}
 
+	public void setPrologueScreenTitle(final String prologueScreenTitle) {
+		this.prologueScreenTitle = prologueScreenTitle;
+	}
+
 	public String getPrologueScreenSubtitle() {
 		return this.prologueScreenSubtitle;
+	}
+
+	public void setPrologueScreenSubtitle(final String prologueScreenSubtitle) {
+		this.prologueScreenSubtitle = prologueScreenSubtitle;
 	}
 
 	public int getUseTerrainFog() {

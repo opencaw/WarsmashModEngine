@@ -90,6 +90,10 @@ public class War3MapDoo {
 		return this.version;
 	}
 
+	public void setVersion(final int version) {
+		this.version = version;
+	}
+
 	public short[] getU1() {
 		return this.u1;
 	}

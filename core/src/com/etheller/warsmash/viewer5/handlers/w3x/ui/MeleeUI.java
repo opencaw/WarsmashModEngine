@@ -95,6 +95,7 @@ import com.etheller.warsmash.viewer5.handlers.w3x.camera.GameCameraManager;
 import com.etheller.warsmash.viewer5.handlers.w3x.camera.PortraitCameraManager;
 import com.etheller.warsmash.viewer5.handlers.w3x.environment.PathingGrid;
 import com.etheller.warsmash.viewer5.handlers.w3x.environment.PathingGrid.PathingFlags;
+import com.etheller.warsmash.viewer5.handlers.w3x.environment.RenderCorner;
 import com.etheller.warsmash.viewer5.handlers.w3x.environment.Terrain;
 import com.etheller.warsmash.viewer5.handlers.w3x.rendersim.RenderDestructable;
 import com.etheller.warsmash.viewer5.handlers.w3x.rendersim.RenderItem;
@@ -450,6 +451,7 @@ public class MeleeUI implements CUnitStateListener, CommandButtonListener, Comma
 		final float[] startLocation = this.localPlayer.getStartLocation();
 		this.cameraManager.target.x = startLocation[0];
 		this.cameraManager.target.y = startLocation[1];
+		this.cameraManager.setCameraBounds(war3MapViewer.terrain.getPlayableMapArea());
 
 		this.activeButtonTexture = ImageUtils.getAnyExtensionTexture(war3MapViewer.mapMpq,
 				"UI\\Widgets\\Console\\Human\\CommandButton\\human-activebutton.blp");
@@ -498,6 +500,9 @@ public class MeleeUI implements CUnitStateListener, CommandButtonListener, Comma
 		else if (war3MapViewer.dataSource.has("war3mapMap.blp")) {
 			minimapTexture = ImageUtils.getAnyExtensionTexture(war3MapViewer.dataSource, "war3mapMap.blp");
 		}
+		if (minimapTexture == null) {
+			minimapTexture = createTerrainMinimap(war3MapViewer.terrain);
+		}
 		final Texture[] teamColors = new Texture[WarsmashConstants.MAX_PLAYERS];
 		for (int i = 0; i < teamColors.length; i++) {
 			teamColors[i] = ImageUtils.getAnyExtensionTexture(war3MapViewer.dataSource,
@@ -514,6 +519,86 @@ public class MeleeUI implements CUnitStateListener, CommandButtonListener, Comma
 				"UI\\MiniMap\\minimap-gold-haunted.blp");
 		final Rectangle playableMapArea = war3MapViewer.terrain.getPlayableMapArea();
 		return new MeleeUIMinimap(minimapDisplayArea, playableMapArea, minimapTexture, teamColors, specialIcons);
+	}
+
+	private Texture createTerrainMinimap(final Terrain terrain) {
+		final int textureSize = 256;
+		final Pixmap pixmap = new Pixmap(textureSize, textureSize, Format.RGBA8888);
+		pixmap.setColor(0.025f, 0.032f, 0.025f, 1f);
+		pixmap.fill();
+		final Rectangle playableArea = terrain.getPlayableMapArea();
+		final float worldSize = Math.max(playableArea.width, playableArea.height);
+		final int mapWidth = Math.max(1, Math.round((playableArea.width / worldSize) * textureSize));
+		final int mapHeight = Math.max(1, Math.round((playableArea.height / worldSize) * textureSize));
+		final int offsetX = (textureSize - mapWidth) / 2;
+		final int offsetY = (textureSize - mapHeight) / 2;
+		for (int pixelY = 0; pixelY < mapHeight; pixelY++) {
+			final float normalizedY = (pixelY + 0.5f) / mapHeight;
+			final float worldY = playableArea.y + ((1f - normalizedY) * playableArea.height);
+			for (int pixelX = 0; pixelX < mapWidth; pixelX++) {
+				final float normalizedX = (pixelX + 0.5f) / mapWidth;
+				final float worldX = playableArea.x + (normalizedX * playableArea.width);
+				final RenderCorner corner = terrain.getCorner(worldX, worldY);
+				pixmap.drawPixel(offsetX + pixelX, offsetY + pixelY,
+						terrainMinimapColor(corner, terrain.getGroundHeight(worldX, worldY), pixelX, pixelY));
+			}
+		}
+		final Texture result = new Texture(pixmap);
+		result.setFilter(Texture.TextureFilter.Linear, Texture.TextureFilter.Linear);
+		pixmap.dispose();
+		return result;
+	}
+
+	private int terrainMinimapColor(final RenderCorner corner, final float height, final int x, final int y) {
+		if (corner == null) {
+			return rgba8888(14, 18, 14, 255);
+		}
+		int red;
+		int green;
+		int blue;
+		if (corner.getWater() != 0) {
+			red = 33;
+			green = 76;
+			blue = 102;
+		}
+		else {
+			switch (corner.getGroundTexture()) {
+			case 0:
+				red = 105;
+				green = 82;
+				blue = 52;
+				break;
+			case 1:
+				red = 91;
+				green = 73;
+				blue = 50;
+				break;
+			case 2:
+				red = 84;
+				green = 92;
+				blue = 55;
+				break;
+			case 3:
+				red = 82;
+				green = 82;
+				blue = 75;
+				break;
+			default:
+				red = 64;
+				green = 103;
+				blue = 53;
+				break;
+			}
+		}
+		final int heightShade = Math.max(-12, Math.min(20, Math.round(height / 64f)));
+		final int variationShade = (((x * 13) + (y * 7)) & 3) - 1;
+		return rgba8888(red + heightShade + variationShade, green + heightShade + variationShade,
+				blue + heightShade + variationShade, 255);
+	}
+
+	private int rgba8888(final int red, final int green, final int blue, final int alpha) {
+		return (Math.max(0, Math.min(255, red)) << 24) | (Math.max(0, Math.min(255, green)) << 16)
+				| (Math.max(0, Math.min(255, blue)) << 8) | Math.max(0, Math.min(255, alpha));
 	}
 
 	/**
@@ -1405,10 +1490,19 @@ public class MeleeUI implements CUnitStateListener, CommandButtonListener, Comma
 					this.unitOrderListener.issueImmediateOrder(this.selectedUnit.getSimulationUnit().getHandleId(),
 							abilityHandleId, orderId, shiftDown);
 					if (abilityToUse instanceof CAbilityHero) {
-						if ((((CAbilityHero) abilityToUse).getSkillPoints() <= 1) && (orderId != OrderIds.skillmenu)) {
-							// using up the last skill point, so close the menu
-							// TODO this is kind of a stupid hack and should probably be improved later
-							openMenu(0);
+						if (orderId != OrderIds.skillmenu) {
+							final CAbilityHero heroAbility = (CAbilityHero) abilityToUse;
+							final int remainingSkillPoints = Math.max(0, heroAbility.getSkillPoints() - 1);
+							heroAbility.setSkillPoints(remainingSkillPoints);
+							this.selectedUnit.getSimulationUnit().internalPublishHeroStatsChanged();
+							if (remainingSkillPoints <= 0) {
+								// using up the last skill point, so close the menu
+								// TODO this is kind of a stupid hack and should probably be improved later
+								openMenu(0);
+							}
+							else {
+								clearAndRepopulateCommandCard();
+							}
 						}
 					}
 					if (this.selectedUnits.size() > 1) {
@@ -3033,6 +3127,7 @@ public class MeleeUI implements CUnitStateListener, CommandButtonListener, Comma
 		else {
 			unit.getSimulationUnit().addStateListener(this);
 			reloadSelectedUnitUI(unit);
+			clearAndRepopulateCommandCard();
 		}
 	}
 
@@ -3907,6 +4002,10 @@ public class MeleeUI implements CUnitStateListener, CommandButtonListener, Comma
 	@Override
 	public void heroStatsChanged() {
 		reloadSelectedUnitUI(this.selectedUnit);
+		clearAndRepopulateCommandCard();
+		if (this.mouseOverUIFrame instanceof ClickableActionFrame) {
+			loadTooltip((ClickableActionFrame) this.mouseOverUIFrame);
+		}
 	}
 
 	@Override
@@ -3991,8 +4090,17 @@ public class MeleeUI implements CUnitStateListener, CommandButtonListener, Comma
 				return true;
 			}
 		}
+		if (keycode == Input.Keys.F1) {
+			return selectLocalHero(0);
+		}
+		if (keycode == Input.Keys.F2) {
+			return selectLocalHero(1);
+		}
+		if (keycode == Input.Keys.F3) {
+			return selectLocalHero(2);
+		}
 		final String keyString = Input.Keys.toString(keycode);
-		final char c = keyString.length() == 1 ? keyString.charAt(0) : ' ';
+		final char c = ((keyString != null) && (keyString.length() == 1)) ? keyString.charAt(0) : ' ';
 		for (int j = 0; j < COMMAND_CARD_HEIGHT; j++) {
 			for (int i = 0; i < COMMAND_CARD_WIDTH; i++) {
 				boolean match = false;
@@ -4018,6 +4126,29 @@ public class MeleeUI implements CUnitStateListener, CommandButtonListener, Comma
 			}
 		}
 		return this.cameraManager.keyDown(keycode);
+	}
+
+	private boolean selectLocalHero(final int heroIndex) {
+		int seen = 0;
+		for (final RenderUnit unit : this.war3MapViewer.units) {
+			if (unit == null) {
+				continue;
+			}
+			final CUnit simulationUnit = unit.getSimulationUnit();
+			if ((simulationUnit == null) || simulationUnit.isDead() || simulationUnit.isHidden()
+					|| (simulationUnit.getPlayerIndex() != this.war3MapViewer.getLocalPlayerIndex())
+					|| (simulationUnit.getHeroData() == null)) {
+				continue;
+			}
+			if (seen++ == heroIndex) {
+				final List<RenderWidget> selected = new ArrayList<>();
+				selected.add(unit);
+				this.war3MapViewer.doSelectUnit(selected);
+				selectUnits(Collections.singletonList(unit));
+				return true;
+			}
+		}
+		return false;
 	}
 
 	@Override

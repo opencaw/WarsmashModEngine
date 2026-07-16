@@ -3339,6 +3339,44 @@ public class CUnit extends CWidget {
 		return this.boneCorpse;
 	}
 
+	/**
+	 * Applies authority-owned decay phase flags to a render-only replica. The
+	 * replica simulation never advances unit death timers, so these two flags must
+	 * come from the server for flesh decay, bones and hero dissipate animations to
+	 * happen at the same authoritative ticks.
+	 */
+	public void setReplicaCorpseState(final boolean corpse, final boolean boneCorpse) {
+		this.corpse = corpse;
+		this.boneCorpse = boneCorpse;
+	}
+
+	/** Updates the values consumed by the native info panel without simulating buffs. */
+	public void setReplicaDefense(final float defense, final CDefenseType defenseType) {
+		this.currentDefense = defense;
+		this.currentDefenseDisplay = Math.round(defense);
+		if (defenseType != null) {
+			this.defenseType = defenseType;
+		}
+	}
+
+	/**
+	 * Mirrors one authority build queue slot without charging local resources or
+	 * running local training logic.
+	 */
+	public void setReplicaBuildQueueItem(final int index, final War3ID rawcode,
+			final QueueItemType queueItemType) {
+		if ((index < 0) || (index >= this.buildQueue.length)) {
+			return;
+		}
+		if ((this.buildQueue[index] == null ? rawcode == null : this.buildQueue[index].equals(rawcode))
+				&& (this.buildQueueTypes[index] == queueItemType)) {
+			return;
+		}
+		this.buildQueue[index] = rawcode;
+		this.buildQueueTypes[index] = queueItemType;
+		this.stateNotifier.queueChanged();
+	}
+
 	@Override
 	public boolean canBeTargetedBy(final CSimulation simulation, final CUnit source,
 			final EnumSet<CTargetType> targetsAllowed, final AbilityTargetCheckReceiver<CWidget> receiver) {
@@ -5511,6 +5549,23 @@ public class CUnit extends CWidget {
 		this.rawcodeToCooldownExpireTime.put(abilityId.getValue(),
 				gameTurnTick + (int) StrictMath.ceil(cooldownDuration / WarsmashConstants.SIMULATION_STEP_TIME));
 		this.rawcodeToCooldownStartTime.put(abilityId.getValue(), gameTurnTick);
+		fireCooldownsChangedEvent();
+	}
+
+	/**
+	 * Mirrors a server-authoritative cooldown into a render-only simulation.
+	 * Unlike {@link #beginCooldown}, this preserves both the total duration and
+	 * the already elapsed portion while the replica simulation tick is paused.
+	 */
+	public void setReplicaCooldown(final CSimulation game, final War3ID abilityId, final float remainingSeconds,
+			final float totalSeconds) {
+		final int gameTurnTick = game.getGameTurnTick();
+		final int remainingTicks = Math.max(0,
+				(int) StrictMath.ceil(remainingSeconds / WarsmashConstants.SIMULATION_STEP_TIME));
+		final int totalTicks = Math.max(remainingTicks,
+				(int) StrictMath.ceil(totalSeconds / WarsmashConstants.SIMULATION_STEP_TIME));
+		this.rawcodeToCooldownExpireTime.put(abilityId.getValue(), gameTurnTick + remainingTicks);
+		this.rawcodeToCooldownStartTime.put(abilityId.getValue(), gameTurnTick - (totalTicks - remainingTicks));
 		fireCooldownsChangedEvent();
 	}
 

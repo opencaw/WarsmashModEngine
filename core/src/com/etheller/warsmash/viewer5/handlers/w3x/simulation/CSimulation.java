@@ -257,6 +257,14 @@ public class CSimulation implements CPlayerAPI, CFogMaskSettings {
 		return this.units;
 	}
 
+	public List<CItem> getItems() {
+		return this.items;
+	}
+
+	public List<CPlayer> getPlayers() {
+		return this.players;
+	}
+
 	/**
 	 * Stable hash over critical simulation state for lockstep desync
 	 * detection. Computed by XOR-of-per-unit hashes — order-independent,
@@ -283,6 +291,35 @@ public class CSimulation implements CPlayerAPI, CFogMaskSettings {
 			h = mixHash(h, Float.floatToRawIntBits(unit.getLife()));
 			h = mixHash(h, Float.floatToRawIntBits(unit.getMana()));
 			h = mixHash(h, unit.getPlayerIndex());
+			total ^= h;
+		}
+		for (final CItem item : this.items) {
+			long h = 0x2f6e2b1d4c3a5978L;
+			h = mixHash(h, item.getHandleId());
+			h = mixHash(h, item.getTypeId().getValue());
+			h = mixHash(h, Float.floatToRawIntBits(item.getX()));
+			h = mixHash(h, Float.floatToRawIntBits(item.getY()));
+			h = mixHash(h, Float.floatToRawIntBits(item.getLife()));
+			h = mixHash(h, item.getCharges());
+			h = mixHash(h, item.isHidden() ? 1 : 0);
+			total ^= h;
+		}
+		for (final CDestructable destructable : this.destructables) {
+			long h = 0x6197f8ab20d43e5cL;
+			h = mixHash(h, destructable.getHandleId());
+			h = mixHash(h, Float.floatToRawIntBits(destructable.getX()));
+			h = mixHash(h, Float.floatToRawIntBits(destructable.getY()));
+			h = mixHash(h, Float.floatToRawIntBits(destructable.getLife()));
+			h = mixHash(h, destructable.isBlighted() ? 1 : 0);
+			total ^= h;
+		}
+		for (final CPlayer player : this.players) {
+			long h = 0x17c5a42d9be6038fL;
+			h = mixHash(h, player.getId());
+			h = mixHash(h, player.getGold());
+			h = mixHash(h, player.getLumber());
+			h = mixHash(h, player.getFoodUsed());
+			h = mixHash(h, player.getFoodCap());
 			total ^= h;
 		}
 		// Debug-only desync injection point — incremented by manual
@@ -618,6 +655,11 @@ public class CSimulation implements CPlayerAPI, CFogMaskSettings {
 		}
 	}
 
+	/** Recomputes authoritative visibility immediately after map/bootstrap changes. */
+	public void refreshFogOfWar() {
+		updateFogOfWar();
+	}
+
 	public void update() {
 		final Iterator<CUnit> unitIterator = this.units.iterator();
 		while (unitIterator.hasNext()) {
@@ -753,6 +795,11 @@ public class CSimulation implements CPlayerAPI, CFogMaskSettings {
 		this.removedUnits.clear();
 	}
 
+	/** Applies unit additions/removals issued between authoritative ticks. */
+	public void flushPendingUnitChanges() {
+		finishAddingNewUnits();
+	}
+
 	public float getGameTimeOfDay() {
 		if ((this.falseTimeOfDay != null) && this.falseTimeOfDay.isInitialized()) {
 			return this.falseTimeOfDay.getTimeOfDay();
@@ -763,6 +810,16 @@ public class CSimulation implements CPlayerAPI, CFogMaskSettings {
 
 	public void setGameTimeOfDay(final float value) {
 		this.nextGameTime = value;
+	}
+
+	/** Sets bootstrap time without waiting for the next simulation turn. */
+	public void setGameTimeOfDayImmediate(final float value) {
+		final float dayHours = this.gameplayConstants.getGameDayHours();
+		final float normalized = ((value % dayHours) + dayHours) % dayHours;
+		this.currentGameDayTimeElapsed = (normalized / dayHours) * this.gameplayConstants.getGameDayLength();
+		this.nextGameTime = null;
+		this.daytime = (normalized >= this.gameplayConstants.getDawnTimeGameHours())
+				&& (normalized < this.gameplayConstants.getDuskTimeGameHours());
 	}
 
 	private void checkTimeOfDayEvents(final float timeOfDayBefore, final float timeOfDayAfter) {

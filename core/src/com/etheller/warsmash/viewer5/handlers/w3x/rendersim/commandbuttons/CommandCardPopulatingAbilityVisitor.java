@@ -681,8 +681,10 @@ public class CommandCardPopulatingAbilityVisitor implements CAbilityVisitor<Void
 			}
 			if (this.menuBaseOrderId == 0) {
 				final int skillPoints = ability.getSkillPoints();
-				addCommandButton(ability, this.abilityDataUI.getSelectSkillUI(), ability.getHandleId(),
-						OrderIds.skillmenu, 0, false, true, 0, 0, 0, 0, skillPoints != 0 ? skillPoints : -1);
+				if (skillPoints > 0) {
+					addCommandButton(ability, this.abilityDataUI.getSelectSkillUI(), ability.getHandleId(),
+							OrderIds.skillmenu, 0, false, true, 0, 0, 0, 0, skillPoints);
+				}
 			}
 		}
 		return null;

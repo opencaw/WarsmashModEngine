@@ -33,6 +33,11 @@ final class WorkerInput extends AbstractInput {
 	private boolean justTouched;
 	private long currentEventTimeNanos;
 
+	void initializePointer(final int x, final int y) {
+		this.x = x;
+		this.y = y;
+	}
+
 	void postPointer(final String name, final int x, final int y, final int button) {
 		synchronized (this.pendingEvents) {
 			this.pendingEvents.addLast(new PointerEvent(name, x, y, button));

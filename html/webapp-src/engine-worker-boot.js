@@ -223,6 +223,57 @@ async function w3FetchEngineAssets() {
 		+ ' engine assets (' + Array.from(self.__engineAssets.values()).reduce((a, b) => a + b.byteLength, 0) + ' bytes)');
 }
 
+// The platform keeps the extracted Warcraft resources outside both code
+// repositories. Fetch only the case-insensitive path index here; model,
+// texture, sound and data bytes are loaded lazily by RemoteResourceDataSource.
+self.__wewarResourcePaths = [];
+self.__wewarResourceMap = new Map();
+self.__wewarResourceBytes = new Map();
+function normalizeWeWarResourcePath(path) {
+	return String(path || '').replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+}
+async function w3FetchRemoteResourceManifest() {
+	try {
+		const response = await fetch('/api/game-assets/manifest', { cache: 'no-store' });
+		if (!response.ok) {
+			self.postMessage('engine-worker-boot: remote resource manifest unavailable (' + response.status + ')');
+			return;
+		}
+		const body = await response.json();
+		const paths = Array.isArray(body.paths) ? body.paths : [];
+		for (const path of paths) {
+			const canonical = String(path).replace(/\\/g, '/');
+			self.__wewarResourcePaths.push(canonical);
+			self.__wewarResourceMap.set(normalizeWeWarResourcePath(canonical), canonical);
+		}
+		self.postMessage('engine-worker-boot: indexed ' + paths.length + ' remote game resources');
+	}
+	catch (error) {
+		self.postMessage('engine-worker-boot: remote resource manifest failed: ' + error);
+	}
+}
+self.__wewarHasResource = function(path) {
+	return self.__wewarResourceMap.has(normalizeWeWarResourcePath(path));
+};
+self.__wewarReadResource = function(path) {
+	const key = normalizeWeWarResourcePath(path);
+	if (self.__wewarResourceBytes.has(key)) return self.__wewarResourceBytes.get(key);
+	const canonical = self.__wewarResourceMap.get(key);
+	if (!canonical) return null;
+	const request = new XMLHttpRequest();
+	request.open('GET', '/api/game-assets/file?path=' + encodeURIComponent(canonical), false);
+	request.responseType = 'arraybuffer';
+	try { request.send(null); }
+	catch (error) {
+		self.postMessage('engine-worker-boot: resource request failed ' + canonical + ': ' + error);
+		return null;
+	}
+	if (request.status !== 200 || !request.response) return null;
+	const bytes = new Int8Array(request.response);
+	self.__wewarResourceBytes.set(key, bytes);
+	return bytes;
+};
+
 // jpeg-js: pure-JS JPEG decoder. WC3 uses JPEG BLPs for many UI textures
 // (the menu background, button frames, unit portraits). The browser's
 // native createImageBitmap discards their alpha channel; jpeg-js preserves
@@ -255,6 +306,7 @@ Promise.all([
 	self.Gdx({ locateFile: (path) => 'scripts/' + path }),
 	w3InitOpfs(),
 	w3FetchEngineAssets(),
+	w3FetchRemoteResourceManifest(),
 ])
 	.then(([gdxInstance]) => {
 		self.Gdx = gdxInstance;

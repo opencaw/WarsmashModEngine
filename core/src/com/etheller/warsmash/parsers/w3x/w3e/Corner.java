@@ -88,12 +88,20 @@ public class Corner {
 		return this.groundHeight;
 	}
 
+	public void setGroundHeight(final float groundHeight) {
+		this.groundHeight = groundHeight;
+	}
+
 	public float getWaterHeight() {
 		return this.waterHeight;
 	}
 
 	public int getMapEdge() {
 		return this.mapEdge;
+	}
+
+	public void setMapEdge(final int mapEdge) {
+		this.mapEdge = mapEdge;
 	}
 
 	public int getRamp() {
@@ -125,20 +133,40 @@ public class Corner {
 		return this.water;
 	}
 
+	public void setWater(final int water) {
+		this.water = water;
+	}
+
 	public int getBoundary() {
 		return this.boundary;
+	}
+
+	public void setBoundary(final int boundary) {
+		this.boundary = boundary;
 	}
 
 	public int getGroundTexture() {
 		return this.groundTexture;
 	}
 
+	public void setGroundTexture(final int groundTexture) {
+		this.groundTexture = groundTexture;
+	}
+
 	public int getCliffVariation() {
 		return this.cliffVariation;
 	}
 
+	public void setCliffVariation(final int cliffVariation) {
+		this.cliffVariation = cliffVariation;
+	}
+
 	public int getGroundVariation() {
 		return this.groundVariation;
+	}
+
+	public void setGroundVariation(final int groundVariation) {
+		this.groundVariation = groundVariation;
 	}
 
 	public int getCliffTexture() {
@@ -151,6 +179,10 @@ public class Corner {
 
 	public int getLayerHeight() {
 		return this.layerHeight;
+	}
+
+	public void setLayerHeight(final int layerHeight) {
+		this.layerHeight = layerHeight;
 	}
 
 	public float computeFinalGroundHeight() {

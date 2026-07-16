@@ -55,20 +55,40 @@ public class Player {
 		return this.id;
 	}
 
+	public void setId(final int id) {
+		this.id = id;
+	}
+
 	public int getType() {
 		return this.type;
+	}
+
+	public void setType(final int type) {
+		this.type = type;
 	}
 
 	public int getRace() {
 		return this.race;
 	}
 
+	public void setRace(final int race) {
+		this.race = race;
+	}
+
 	public int getIsFixedStartPosition() {
 		return this.isFixedStartPosition;
 	}
 
+	public void setIsFixedStartPosition(final int isFixedStartPosition) {
+		this.isFixedStartPosition = isFixedStartPosition;
+	}
+
 	public String getName() {
 		return this.name;
+	}
+
+	public void setName(final String name) {
+		this.name = name;
 	}
 
 	public float[] getStartLocation() {
