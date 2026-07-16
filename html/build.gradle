@@ -110,6 +110,7 @@ buildWeb.finalizedBy copyWebOverrides
 buildWeb.finalizedBy buildWorker
 buildWeb.finalizedBy buildEngineWorker
 buildWeb.finalizedBy buildWebSrc
+buildEngineWorker.finalizedBy copyWebOverrides
 // Strict ordering: Astro's index.html / play/index.html / multiplayer/
 // index.html must overwrite anything copyWebOverrides put down, so the
 // site behaves consistently regardless of finalizer-add order.

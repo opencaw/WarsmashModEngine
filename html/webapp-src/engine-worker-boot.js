@@ -74,6 +74,11 @@ async function w3WalkDir(dir, prefix) {
 }
 
 async function w3InitOpfs() {
+	if (!navigator.storage || !navigator.storage.getDirectory) {
+		self._w3Root = null;
+		self.postMessage('engine-worker-boot: OPFS unavailable; using platform resource service only');
+		return;
+	}
 	const storage = await navigator.storage.getDirectory();
 	try {
 		self._w3Root = await storage.getDirectoryHandle('w3');
@@ -163,6 +168,7 @@ self.w3ClearExtracted = async function() { throw new Error('engine worker does n
 self.w3DropUploadAsync = async function() { throw new Error('engine worker does not drop OPFS'); };
 self.w3ReadExtractedAsync = async function(relPath) {
 	try {
+		if (!navigator.storage || !navigator.storage.getDirectory) return null;
 		const storage = await navigator.storage.getDirectory();
 		let dir = await storage.getDirectoryHandle('extracted');
 		const parts = String(relPath).split('/').filter(Boolean);
