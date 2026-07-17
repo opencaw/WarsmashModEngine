@@ -20,6 +20,11 @@ public class DataSourceFileHandle extends FileHandle {
 	}
 
 	@Override
+	public boolean exists() {
+		return this.dataSource.has(path());
+	}
+
+	@Override
 	public InputStream read() {
 		try {
 			return this.dataSource.getResourceAsStream(path());

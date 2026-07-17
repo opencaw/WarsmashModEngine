@@ -161,7 +161,7 @@ public final class AuthoritativeReplicaController {
 			this.simulation.setGameTimeOfDayImmediate(root.getFloat("gameTimeOfDay", 12f));
 		}
 		if (root.getBoolean("full", false)) {
-			for (final CUnit unit : this.entityToUnit.values()) {
+			for (final CUnit unit : this.simulation.getUnits()) {
 				unit.setHidden(true);
 			}
 		}
@@ -426,8 +426,9 @@ public final class AuthoritativeReplicaController {
 				continue;
 			}
 			final CAbilityHero hero = (CAbilityHero) ability;
+			final int skillPoints = state.getInt("skillPoints", hero.getSkillPoints());
 			hero.setReplicaState(state.getInt("level", hero.getHeroLevel()),
-					state.getInt("experience", hero.getXp()), state.getInt("skillPoints", hero.getSkillPoints()),
+					state.getInt("experience", hero.getXp()), skillPoints,
 					state.getInt("strength", hero.getStrength().getCurrent()),
 					state.getInt("agility", hero.getAgility().getCurrent()),
 					state.getInt("intelligence", hero.getIntelligence().getCurrent()),

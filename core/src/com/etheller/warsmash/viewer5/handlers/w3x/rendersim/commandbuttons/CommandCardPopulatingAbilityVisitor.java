@@ -664,6 +664,9 @@ public class CommandCardPopulatingAbilityVisitor implements CAbilityVisitor<Void
 	@Override
 	public Void accept(final CAbilityHero ability) {
 		if ((this.menuBaseOrderId == OrderIds.skillmenu) && ability.isIconShowing()) {
+			if (ability.getSkillPoints() <= 0) {
+				return null;
+			}
 			for (final War3ID unitType : ability.getSkillsAvailable()) {
 				final AbilityUI abilityUI = this.abilityDataUI.getUI(unitType);
 				if (abilityUI != null) {

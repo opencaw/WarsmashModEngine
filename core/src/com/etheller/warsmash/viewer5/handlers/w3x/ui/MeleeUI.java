@@ -88,6 +88,7 @@ import com.etheller.warsmash.viewer5.handlers.w3x.SplatModel;
 import com.etheller.warsmash.viewer5.handlers.w3x.SplatModel.SplatMover;
 import com.etheller.warsmash.viewer5.handlers.w3x.TextTag;
 import com.etheller.warsmash.viewer5.handlers.w3x.UnitSound;
+import com.etheller.warsmash.viewer5.handlers.w3x.AuthoritativeReplicaController;
 import com.etheller.warsmash.viewer5.handlers.w3x.War3MapViewer;
 import com.etheller.warsmash.viewer5.handlers.w3x.camera.CameraPreset;
 import com.etheller.warsmash.viewer5.handlers.w3x.camera.CameraRates;
@@ -1538,6 +1539,7 @@ public class MeleeUI implements CUnitStateListener, CommandButtonListener, Comma
 		else {
 			this.unitOrderListener.issueImmediateOrder(this.selectedUnit.getSimulationUnit().getHandleId(),
 					abilityHandleId, orderId, isShiftDown());
+			applyLocalHeroSkillLearnFallback(orderId);
 			if (this.selectedUnits.size() > 1) {
 				for (final RenderUnit otherSelectedUnit : this.selectedUnits) {
 					if (otherSelectedUnit != this.activeCommandUnit) {
@@ -1549,6 +1551,32 @@ public class MeleeUI implements CUnitStateListener, CommandButtonListener, Comma
 		}
 		if (rightClick) {
 			this.war3MapViewer.getUiSounds().getSound("AutoCastButtonClick").play(this.uiScene.audioContext, 0, 0, 0);
+		}
+	}
+
+	private void applyLocalHeroSkillLearnFallback(final int orderId) {
+		if ((this.selectedUnit == null) || (orderId == OrderIds.skillmenu)) {
+			return;
+		}
+		final War3ID skillId = new War3ID(orderId);
+		for (final CAbility ability : this.selectedUnit.getSimulationUnit().getAbilities()) {
+			if (!(ability instanceof CAbilityHero)) {
+				continue;
+			}
+			final CAbilityHero heroAbility = (CAbilityHero) ability;
+			if ((heroAbility.getSkillPoints() <= 0) || !heroAbility.getSkillsAvailable().contains(skillId)) {
+				continue;
+			}
+			final int remainingSkillPoints = Math.max(0, heroAbility.getSkillPoints() - 1);
+			heroAbility.setSkillPoints(remainingSkillPoints);
+			this.selectedUnit.getSimulationUnit().internalPublishHeroStatsChanged();
+			if (remainingSkillPoints <= 0) {
+				openMenu(0);
+			}
+			else {
+				clearAndRepopulateCommandCard();
+			}
+			return;
 		}
 	}
 
@@ -3735,6 +3763,7 @@ public class MeleeUI implements CUnitStateListener, CommandButtonListener, Comma
 	}
 
 	private void clearCommandCard() {
+		clearCommandCardHoverState();
 		for (int j = 0; j < COMMAND_CARD_HEIGHT; j++) {
 			for (int i = 0; i < COMMAND_CARD_WIDTH; i++) {
 				this.commandCard[j][i].clear();
@@ -4016,6 +4045,12 @@ public class MeleeUI implements CUnitStateListener, CommandButtonListener, Comma
 	@Override
 	public void abilitiesChanged() {
 		reloadSelectedUnitUI(this.selectedUnit);
+		if (this.selectedUnit != null) {
+			clearAndRepopulateCommandCard();
+		}
+		if (this.mouseOverUIFrame instanceof ClickableActionFrame) {
+			loadTooltip((ClickableActionFrame) this.mouseOverUIFrame);
+		}
 	}
 
 	@Override
@@ -4029,6 +4064,9 @@ public class MeleeUI implements CUnitStateListener, CommandButtonListener, Comma
 	}
 
 	private void clearAndRepopulateCommandCard() {
+		if (closeHeroSkillMenuIfNoSkillPoints()) {
+			clearCommandCardHoverState();
+		}
 		clearCommandCard();
 		final AbilityDataUI abilityDataUI = this.war3MapViewer.getAbilityDataUI();
 		final int menuOrderId = getSubMenuOrderId();
@@ -4056,6 +4094,32 @@ public class MeleeUI implements CUnitStateListener, CommandButtonListener, Comma
 	private int getSubMenuOrderId() {
 		return this.subMenuOrderIdStack.isEmpty() ? 0
 				: this.subMenuOrderIdStack.get(this.subMenuOrderIdStack.size() - 1);
+	}
+
+	private boolean closeHeroSkillMenuIfNoSkillPoints() {
+		if ((getSubMenuOrderId() != OrderIds.skillmenu) || (this.selectedUnit == null)) {
+			return false;
+		}
+		for (final CAbility ability : this.selectedUnit.getSimulationUnit().getAbilities()) {
+			if ((ability instanceof CAbilityHero) && (((CAbilityHero) ability).getSkillPoints() > 0)) {
+				return false;
+			}
+		}
+		this.subMenuOrderIdStack.clear();
+		this.activeCommandUnit = null;
+		this.activeCommand = null;
+		this.activeCommandOrderId = -1;
+		return true;
+	}
+
+	private void clearCommandCardHoverState() {
+		if (this.mouseOverUIFrame != null) {
+			this.mouseOverUIFrame.mouseExit(this.rootFrame, this.uiViewport);
+			this.mouseOverUIFrame = null;
+		}
+		if (this.tooltipFrame != null) {
+			this.tooltipFrame.setVisible(false);
+		}
 	}
 
 	public RenderUnit getSelectedUnit() {
@@ -4130,6 +4194,7 @@ public class MeleeUI implements CUnitStateListener, CommandButtonListener, Comma
 
 	private boolean selectLocalHero(final int heroIndex) {
 		int seen = 0;
+		final AuthoritativeReplicaController replica = this.war3MapViewer.getAuthoritativeReplicaController();
 		for (final RenderUnit unit : this.war3MapViewer.units) {
 			if (unit == null) {
 				continue;
@@ -4138,6 +4203,9 @@ public class MeleeUI implements CUnitStateListener, CommandButtonListener, Comma
 			if ((simulationUnit == null) || simulationUnit.isDead() || simulationUnit.isHidden()
 					|| (simulationUnit.getPlayerIndex() != this.war3MapViewer.getLocalPlayerIndex())
 					|| (simulationUnit.getHeroData() == null)) {
+				continue;
+			}
+			if ((replica != null) && (replica.entityIdForHandle(simulationUnit.getHandleId()) == null)) {
 				continue;
 			}
 			if (seen++ == heroIndex) {

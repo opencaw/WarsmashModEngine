@@ -74,8 +74,14 @@ final class WebDynamicFontGeneratorHolder implements DynamicFontGeneratorHolder 
 					return new BitmapFont(new DataSourceFileHandle(this.dataSource, WEB_UI_FONT),
 							new DataSourceFileHandle(this.dataSource, WEB_UI_FONT_IMAGE), false);
 				}
-				catch (final Throwable ignored) {
+				catch (final Throwable t) {
+					System.err.println("Failed to load web UI bitmap font " + WEB_UI_FONT + ": " + t);
+					t.printStackTrace();
 				}
+			}
+			else {
+				System.err.println("Web UI bitmap font missing: " + WEB_UI_FONT + "=" + this.dataSource.has(WEB_UI_FONT)
+						+ ", " + WEB_UI_FONT_IMAGE + "=" + this.dataSource.has(WEB_UI_FONT_IMAGE));
 			}
 			return new BitmapFont();
 		}
