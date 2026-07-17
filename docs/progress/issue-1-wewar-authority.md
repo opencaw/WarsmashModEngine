@@ -298,3 +298,37 @@
 
 - WebRTC/P2P 多人路径仍保留；平台 relay 目前只覆盖 WeWar 运行页的原生 RTS 模式。
 - 平台侧的等待房间、开始按钮、迟到玩家拒绝和完整 desync report 聚合还需要继续在平台仓库完善。
+
+## 2026-07-17 补充：运行页中文化和服务器资源选择
+
+### 遇到的问题
+
+1. 原生运行页首次进入时仍显示英文提示，用户无法直接判断下一步。
+2. 页面检测到平台资源后会自动启动，缺少“使用服务器资源 / 使用本地资源”的显式选择。
+3. 如果浏览器里曾经上传过本地 OPFS 资源，选择服务器资源时需要避免继续混用本地 `/w3`。
+
+### 已确认的证据
+
+- 平台资源 manifest 可正常返回资源列表，当前资源数量为 17282。
+- `EnginePage` 原逻辑在检测到平台资源后直接调用 `tryBootEngine()`。
+- `engine-worker-boot.js` 同时支持 OPFS 与平台资源服务，启动阶段可以通过 URL 参数区分本次资源来源。
+
+### 尝试过的方案
+
+- 保留原有本地资源上传流程，不删除 OPFS 路径。
+- 在检测到服务器资源时先展示选择页，不再自动启动。
+- 给 worker 增加 `resourceSource=server` 启动参数，服务器资源模式下跳过 OPFS 索引。
+
+### 最终处理
+
+- `/play/` 启动覆盖层改为中文文案，并新增“选择资源来源”界面。
+- “使用服务器资源”按钮启动 worker 时传入 `resourceSource=server`。
+- worker 收到服务器资源模式后跳过 OPFS，本次启动只依赖平台资源服务。
+- 首页入口和 HTML 语言标记同步改为中文。
+
+### 验证结果
+
+- `./gradlew :html:buildWebSrc :html:buildEngineWorker` 通过。
+- 服务重启后 `/play/` 返回 200，页面显示“选择资源来源”和“使用服务器资源”。
+- 浏览器验证点击“使用服务器资源”后，worker 请求 URL 带 `resourceSource=server`，画布进入运行态。
+- 截图已保存：`wewar-play-source-choice-zh.png`、`wewar-play-server-resource-zh.png`。

@@ -32,7 +32,7 @@ import {
   readIndex, stageFiles, summarizeIndex, writeIndex,
   type IndexSummary,
 } from '../lib/assetStaging';
-import { bootEngineWorker, type EngineHandle } from '../lib/engineBoot';
+import { bootEngineWorker, type EngineHandle, type ResourceSource } from '../lib/engineBoot';
 import {
   attachEngineWorker, consumeStartPayload, getLobbyState,
   type StartPayload,
@@ -41,7 +41,7 @@ import { clearOpfs, installEngineWorkerGlobals } from '../lib/opfs';
 import { acquireWakeLock, installWakeLockReacquire } from '../lib/wakeLock';
 import DesyncOverlay, { type DesyncReportPayload } from './DesyncOverlay';
 
-type BootState = 'loading' | 'no-assets' | 'staging' | 'running';
+type BootState = 'loading' | 'choose-source' | 'no-assets' | 'staging' | 'running';
 
 declare global {
   interface Window {
@@ -67,6 +67,8 @@ export default function EnginePage({
 }: Props) {
   const [boot, setBoot] = useState<BootState>('loading');
   const [summary, setSummary] = useState<IndexSummary>({ fileCount: 0, mpqCount: 0, mapCount: 0, totalBytes: 0 });
+  const [serverResources, setServerResources] = useState<PlatformResourceSummary | null>(null);
+  const [localSummary, setLocalSummary] = useState<IndexSummary | null>(null);
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [progressPct, setProgressPct] = useState(0);
@@ -78,6 +80,7 @@ export default function EnginePage({
    *  consumeStartPayload (post-nav from /multiplayer) or via the lobby
    *  module's onStartFromHost firing while /play is already loaded. */
   const queuedMpStart = useRef<StartPayload | null>(null);
+  const selectedResourceSource = useRef<ResourceSource>('local');
   /** Guards onPlay against being called twice (e.g. from auto-boot
    *  AND from a manual click). */
   const bootInFlight = useRef(false);
@@ -93,6 +96,14 @@ export default function EnginePage({
     if (el) el.style.display = 'none';
   }, [splashId]);
 
+  function queuePendingMultiplayerStart() {
+    const mpPayload = consumeStartPayload();
+    if (mpPayload) {
+      queuedMpStart.current = mpPayload;
+      (window as any).__mpPendingStart = true;
+    }
+  }
+
   // ---- Init: install globals, purge legacy state, auto-boot if ready ----
   useEffect(() => {
     let cancelled = false;
@@ -102,67 +113,64 @@ export default function EnginePage({
 
     (async () => {
       try {
-        if (!('storage' in navigator) || !navigator.storage.getDirectory) {
-          setErrorMsg('OPFS is not supported in this browser. Try a Chromium-based browser (Chrome, Edge, Opera).');
-          setBoot('no-assets');
-          return;
+        const supportsOpfs = Boolean('storage' in navigator && navigator.storage.getDirectory);
+        if (supportsOpfs) {
+          await purgeLegacyExtractedDir();
+          if (cancelled) return;
         }
-        await purgeLegacyExtractedDir();
-        if (cancelled) return;
 
         const platformResources = await platformResourceSummary();
         if (cancelled) return;
+        setServerResources(platformResources.available ? platformResources : null);
 
-        if (hasStagedAssets()) {
+        let stagedSummary: IndexSummary | null = null;
+        if (supportsOpfs && hasStagedAssets()) {
           const idx = readIndex();
-          const s = summarizeIndex(idx);
-          setSummary(s);
+          stagedSummary = summarizeIndex(idx);
+          setSummary(stagedSummary);
+          setLocalSummary(stagedSummary);
+        }
+        else {
+          setLocalSummary(null);
+        }
 
-          // Stash any pending multiplayer payload BEFORE auto-booting
-          // so the engine worker picks it up on its first menu-ready
-          // event (otherwise we'd race with consumeStartPayload).
-          const mpPayload = consumeStartPayload();
-          if (mpPayload) {
-            queuedMpStart.current = mpPayload;
-            (window as any).__mpPendingStart = true;
-          }
+        // Stash any pending multiplayer payload BEFORE booting so the
+        // engine worker picks it up on its first menu-ready event.
+        queuePendingMultiplayerStart();
 
-          if (s.mapCount > 0) {
+        if (platformResources.available) {
+          selectedResourceSource.current = 'server';
+          setSummary(platformResourceSummaryToIndex(platformResources));
+          setStatusMsg(stagedSummary?.mapCount
+            ? '检测到服务器资源和本地资源，请选择本次启动使用哪一份。'
+            : '检测到服务器内置资源，可以直接启动，不需要上传本地文件。');
+          setBoot('choose-source');
+        }
+        else if (!supportsOpfs) {
+          setErrorMsg('当前浏览器不支持本地资源上传；请换用支持 OPFS 的浏览器，或先在服务器配置资源。');
+          setBoot('no-assets');
+        }
+        else if (stagedSummary) {
+          if (stagedSummary.mapCount > 0) {
+            selectedResourceSource.current = 'local';
             console.log('[EnginePage] staged assets present, auto-booting engine.');
-            await tryBootEngine();
+            await tryBootEngine('local');
           }
           else {
             // Edge case: assets staged but no .w3x/.w3m. User must
             // re-pick a folder that includes a stock map.
-            setStatusMsg('No map files staged yet. Re-pick your Warcraft III folder so a stock map is included.');
+            setStatusMsg('本地资源里没有地图文件。请重新选择包含默认地图的 Warcraft III 文件夹。');
             setBoot('no-assets');
           }
         }
-        else if (platformResources.available) {
-          setSummary({
-            fileCount: platformResources.count,
-            mpqCount: platformResources.mpqCount,
-            mapCount: platformResources.mapCount,
-            totalBytes: platformResources.totalBytes,
-          });
-          setStatusMsg(`Using built-in server resources (${platformResources.count} files).`);
-
-          const mpPayload = consumeStartPayload();
-          if (mpPayload) {
-            queuedMpStart.current = mpPayload;
-            (window as any).__mpPendingStart = true;
-          }
-
-          console.log('[EnginePage] platform resources present, auto-booting engine.');
-          await tryBootEngine();
-        }
         else {
+          setStatusMsg('没有检测到服务器资源。请选择本地 Warcraft III 文件夹完成首次资源准备。');
           setBoot('no-assets');
         }
       }
       catch (err) {
         console.error('[EnginePage] init failed:', err);
-        setErrorMsg('Init failed: ' + msg(err));
+        setErrorMsg('初始化失败：' + msg(err));
         setBoot('no-assets');
       }
     })();
@@ -172,7 +180,7 @@ export default function EnginePage({
 
   // ---- Expose engine-control globals for /multiplayer to call ----
   useEffect(() => {
-    window.__startEngine = () => { void tryBootEngine(); };
+    window.__startEngine = () => { void tryBootEngine(selectedResourceSource.current); };
     window.__engineStarted = () => boot === 'running';
     return () => {
       delete window.__startEngine;
@@ -211,23 +219,26 @@ export default function EnginePage({
       });
       sessionDirty.current = true;
       setSummary(result.summary);
-      setStatusMsg(`Staged ${result.staged} files (${(result.totalBytes / 1048576).toFixed(1)} MB) in ${result.durationSeconds.toFixed(1)}s.`);
+      setLocalSummary(result.summary);
+      selectedResourceSource.current = 'local';
+      setStatusMsg(`已准备 ${result.staged} 个文件（${(result.totalBytes / 1048576).toFixed(1)} MB），耗时 ${result.durationSeconds.toFixed(1)} 秒。`);
       success = true;
     }
     catch (err) {
-      setErrorMsg('Staging failed: ' + msg(err));
+      setErrorMsg('资源准备失败：' + msg(err));
     }
     finally {
       if (!success && replace) sessionDirty.current = false;
       const idx = readIndex();
       const s = summarizeIndex(idx);
       setSummary(s);
+      setLocalSummary(s.fileCount > 0 ? s : null);
       if (success && s.mapCount > 0) {
         // Auto-boot now that we have what we need.
-        await tryBootEngine();
+        await tryBootEngine('local');
       }
       else if (success && s.mapCount === 0) {
-        setStatusMsg('No map files were included. Re-pick your folder so a stock map (e.g. Echo Isles) is present.');
+        setStatusMsg('没有包含地图文件。请重新选择包含默认地图（例如 Echo Isles）的文件夹。');
         setBoot('no-assets');
       }
       else {
@@ -237,10 +248,11 @@ export default function EnginePage({
   }
 
   // ---- Engine boot ----
-  async function tryBootEngine() {
+  async function tryBootEngine(resourceSource: ResourceSource = selectedResourceSource.current) {
     if (bootInFlight.current) return;
     if (boot === 'running') return;
     bootInFlight.current = true;
+    selectedResourceSource.current = resourceSource;
     console.log('[EnginePage] tryBootEngine starting.');
 
     setBoot('running');
@@ -253,16 +265,16 @@ export default function EnginePage({
 
     const canvas = document.getElementById(canvasId);
     if (!(canvas instanceof HTMLCanvasElement)) {
-      setErrorMsg(`Canvas element #${canvasId} not found in DOM.`);
-      setBoot('no-assets');
+      setErrorMsg(`没有找到画布元素 #${canvasId}。`);
+      setBoot(serverResources || localSummary?.mapCount ? 'choose-source' : 'no-assets');
       hideSplash();
       if (wrap) wrap.style.display = 'none';
       bootInFlight.current = false;
       return;
     }
     if (typeof OffscreenCanvas === 'undefined' || typeof canvas.transferControlToOffscreen !== 'function') {
-      setErrorMsg('OffscreenCanvas is required but not supported by this browser.');
-      setBoot('no-assets');
+      setErrorMsg('当前浏览器不支持 OffscreenCanvas，无法启动游戏渲染。');
+      setBoot(serverResources || localSummary?.mapCount ? 'choose-source' : 'no-assets');
       hideSplash();
       if (wrap) wrap.style.display = 'none';
       bootInFlight.current = false;
@@ -272,6 +284,7 @@ export default function EnginePage({
     try {
       const handle = bootEngineWorker({
         canvas,
+        resourceSource,
         // Synchronous hand-off the moment the Worker is constructed.
         // We MUST attach the lobby bridge here (not after the
         // bootEngineWorker call returns) because handle.worker is
@@ -338,12 +351,28 @@ export default function EnginePage({
     }
     catch (err) {
       console.error('[EnginePage] Engine boot failed:', err);
-      setErrorMsg('Engine boot failed: ' + msg(err));
-      setBoot('no-assets');
+      setErrorMsg('游戏启动失败：' + msg(err));
+      setBoot(serverResources || localSummary?.mapCount ? 'choose-source' : 'no-assets');
       hideSplash();
       if (wrap) wrap.style.display = 'none';
       bootInFlight.current = false;
     }
+  }
+
+  function startWithServerResources() {
+    if (!serverResources?.available) return;
+    selectedResourceSource.current = 'server';
+    setSummary(platformResourceSummaryToIndex(serverResources));
+    setStatusMsg('正在使用服务器资源启动……');
+    void tryBootEngine('server');
+  }
+
+  function startWithLocalResources() {
+    if (!localSummary || localSummary.mapCount <= 0) return;
+    selectedResourceSource.current = 'local';
+    setSummary(localSummary);
+    setStatusMsg('正在使用本地资源启动……');
+    void tryBootEngine('local');
   }
 
   const showOverlay = boot !== 'running';
@@ -352,24 +381,54 @@ export default function EnginePage({
     <>
       {showOverlay && (
         <div class="boot-overlay">
-          <a class="boot-overlay-back" href="../">← Back to home</a>
+          <a class="boot-overlay-back" href="../">← 返回首页</a>
           <div class="boot-overlay-card">
-            {boot === 'loading' && <p class="boot-status">Reading staged install…</p>}
+            {boot === 'loading' && <p class="boot-status">正在检查可用资源……</p>}
+
+            {boot === 'choose-source' && (
+              <>
+                <h1>选择资源来源</h1>
+                <p>
+                  可以直接使用服务器内置资源启动；如果这台浏览器已经上传过本地资源，
+                  也可以选择继续使用本地资源。
+                </p>
+                <div class="row">
+                  {serverResources?.available && (
+                    <button class="primary" onClick={startWithServerResources}>
+                      使用服务器资源
+                    </button>
+                  )}
+                  {localSummary && localSummary.mapCount > 0 && (
+                    <button class="secondary" onClick={startWithLocalResources}>
+                      使用本地资源
+                    </button>
+                  )}
+                  <a class="btn secondary" href="../assets/">管理 / 上传本地资源</a>
+                </div>
+                {serverResources?.available && (
+                  <div class="boot-summary">服务器资源：{formatPlatformResourceSummary(serverResources)}</div>
+                )}
+                {localSummary && localSummary.fileCount > 0 && (
+                  <div class="boot-summary">本地资源：{formatSummary(localSummary)}</div>
+                )}
+                {statusMsg && <div class="boot-status">{statusMsg}</div>}
+                {errorMsg  && <div class="boot-error">{errorMsg}</div>}
+              </>
+            )}
 
             {(boot === 'no-assets' || boot === 'staging') && (
               <>
-                <h1>{summary.fileCount > 0 ? 'Update install' : 'First-time setup'}</h1>
+                <h1>{summary.fileCount > 0 ? '更新本地资源' : '首次资源准备'}</h1>
                 <p>
-                  The engine boots from a Warcraft III install staged in private browser
-                  storage (OPFS). Pick your folder once — after that, the engine loads
-                  directly on every visit.
+                  游戏可以使用服务器内置资源启动；如果需要使用自己的本地资源，
+                  请在浏览器私有存储（OPFS）里准备一份 Warcraft III 文件夹。
                 </p>
                 <div class="row">
                   <label
                     class={`fakebtn ${summary.fileCount > 0 ? 'secondary' : 'primary'}`}
                     for="dir-input"
                   >
-                    {summary.fileCount > 0 ? 'Re-pick Warcraft III folder' : 'Select Warcraft III folder'}
+                    {summary.fileCount > 0 ? '重新选择 Warcraft III 文件夹' : '选择 Warcraft III 文件夹'}
                   </label>
                   <input
                     id="dir-input"
@@ -381,7 +440,7 @@ export default function EnginePage({
                     disabled={boot === 'staging'}
                     onChange={onDirectoryPick}
                   />
-                  <a class="btn secondary" href="../assets/">Manage assets</a>
+                  <a class="btn secondary" href="../assets/">管理资源</a>
                 </div>
                 {boot === 'staging' && (
                   <div class="progress">
@@ -438,6 +497,23 @@ interface PlatformResourceSummary {
   mpqCount: number;
   mapCount: number;
   totalBytes: number;
+}
+
+function platformResourceSummaryToIndex(summary: PlatformResourceSummary): IndexSummary {
+  return {
+    fileCount: summary.count,
+    mpqCount: summary.mpqCount,
+    mapCount: summary.mapCount,
+    totalBytes: summary.totalBytes,
+  };
+}
+
+function formatPlatformResourceSummary(summary: PlatformResourceSummary): string {
+  return `${summary.count} 个文件，${summary.mpqCount} 个 MPQ，${summary.mapCount} 张地图，共 ${formatMb(summary.totalBytes)}。`;
+}
+
+function formatMb(bytes: number): string {
+  return `${(bytes / 1048576).toFixed(1)} MB`;
 }
 
 async function platformResourceSummary(): Promise<PlatformResourceSummary> {

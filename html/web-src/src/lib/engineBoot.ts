@@ -18,9 +18,13 @@ import { handleAudioMessage, isAudioMessage, loadHowlerOnce } from './audioBridg
 import { acquireWakeLock } from './wakeLock';
 import { versionedAsset } from './version';
 
+export type ResourceSource = 'server' | 'local';
+
 export interface BootOptions {
   /** The page's <canvas> element. Must support transferControlToOffscreen. */
   canvas: HTMLCanvasElement;
+  /** Preferred Warcraft III resource source for this boot. */
+  resourceSource?: ResourceSource;
   /** Called once the engine has emitted 'setScreen(WarsmashGdxMenuScreen)'. */
   onMenuReady?: () => void;
   /** Called once the engine has emitted 'setScreen(WarsmashGdxMapScreen)'. */
@@ -47,7 +51,7 @@ export interface EngineHandle {
 
 /** Spawn the engine worker and wire up input + audio + resize. */
 export function bootEngineWorker(opts: BootOptions): EngineHandle {
-  const { canvas, onMenuReady, onMapReached, onError, onWorkerMessage, onWorkerReady } = opts;
+  const { canvas, resourceSource, onMenuReady, onMapReached, onError, onWorkerMessage, onWorkerReady } = opts;
 
   if (typeof OffscreenCanvas === 'undefined' || typeof canvas.transferControlToOffscreen !== 'function') {
     onError?.('OffscreenCanvas is required but not supported by this browser.');
@@ -72,7 +76,7 @@ export function bootEngineWorker(opts: BootOptions): EngineHandle {
   // and drives playback. Loaded BEFORE worker spawn so the audio
   // message handler is ready when the worker starts emitting events.
   loadHowlerOnce(() => {
-    const worker = new Worker(versionedAsset('engine-worker-boot.js'));
+    const worker = new Worker(engineWorkerUrl(resourceSource));
     handle.worker = worker;
 
     worker.addEventListener('message', (e) => {
@@ -129,6 +133,14 @@ export function bootEngineWorker(opts: BootOptions): EngineHandle {
   });
 
   return handle;
+}
+
+function engineWorkerUrl(resourceSource?: ResourceSource): string {
+  const raw = versionedAsset('engine-worker-boot.js');
+  if (!resourceSource) return raw;
+  const url = new URL(raw, window.location.href);
+  url.searchParams.set('resourceSource', resourceSource);
+  return url.pathname + url.search + url.hash;
 }
 
 function wireInput(canvas: HTMLCanvasElement, worker: Worker): void {

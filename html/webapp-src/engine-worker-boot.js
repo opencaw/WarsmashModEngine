@@ -60,6 +60,17 @@ self._w3Files = new Map();
 self._w3MpqHandles = new Map();
 self._w3ExtractedRoot = null;
 
+function w3BootStringParam(name, fallback) {
+	try {
+		const value = new URL(self.location.href).searchParams.get(name);
+		return value == null || value === '' ? fallback : String(value);
+	}
+	catch (e) {}
+	return fallback;
+}
+
+const W3_RESOURCE_SOURCE = w3BootStringParam('resourceSource', '');
+
 async function w3WalkDir(dir, prefix) {
 	for await (const [name, handle] of dir.entries()) {
 		const p = prefix + name;
@@ -74,6 +85,11 @@ async function w3WalkDir(dir, prefix) {
 }
 
 async function w3InitOpfs() {
+	if (W3_RESOURCE_SOURCE === 'server') {
+		self._w3Root = null;
+		self.postMessage('engine-worker-boot: server resource mode; OPFS skipped');
+		return;
+	}
 	if (!navigator.storage || !navigator.storage.getDirectory) {
 		self._w3Root = null;
 		self.postMessage('engine-worker-boot: OPFS unavailable; using platform resource service only');

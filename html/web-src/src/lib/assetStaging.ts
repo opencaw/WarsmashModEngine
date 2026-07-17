@@ -79,14 +79,14 @@ export function summarizeIndex(index: IndexEntry[]): IndexSummary {
 
 export function formatSummary(summary: IndexSummary): string {
   const totalMb = (summary.totalBytes / 1048576).toFixed(1);
-  return `${summary.fileCount} staged files, ${summary.mpqCount} MPQs, ${summary.mapCount} maps, ${totalMb} MB total.`;
+  return `${summary.fileCount} 个文件，${summary.mpqCount} 个 MPQ，${summary.mapCount} 张地图，共 ${totalMb} MB。`;
 }
 
 export function buildNextStep(summary: IndexSummary): string {
   if (summary.mapCount > 0) {
-    return 'Press "Play game" to boot the engine.';
+    return '可以启动游戏。';
   }
-  return 'No map files are staged yet. Re-select your Warcraft III folder so a stock map (e.g. Echo Isles) is included.';
+  return '还没有地图文件。请重新选择包含默认地图（例如 Echo Isles）的 Warcraft III 文件夹。';
 }
 
 export function hasStagedAssets(): boolean {
