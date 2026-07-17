@@ -6,8 +6,10 @@ import org.teavm.interop.Async;
 import org.teavm.interop.AsyncCallback;
 import org.teavm.jso.JSBody;
 import org.teavm.jso.JSObject;
+import org.teavm.jso.typedarrays.Int8Array;
 
 import com.badlogic.gdx.Gdx;
+import com.badlogic.gdx.utils.IntIntMap;
 import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.graphics.GL20;
 import com.badlogic.gdx.graphics.Pixmap;
@@ -55,6 +57,11 @@ public final class EngineWorkerMain {
 	private static com.etheller.warsmash.WarsmashGdxMenuScreen realMenuScreen;
 	private static String pendingWeWarMapJson;
 	private static int pendingWeWarLocalPlayerIndex;
+	private static String pendingWeWarRelayMapJson;
+	private static int pendingWeWarRelayLocalPlayerIndex;
+	private static String pendingWeWarRelaySessionToken;
+	private static int pendingWeWarRelayServerSlot;
+	private static String pendingWeWarRelayServerSlots;
 	private static boolean authoritativeReplicaRequested;
 	private static com.etheller.warsmash.viewer5.handlers.w3x.AuthoritativeReplicaController activeReplica;
 	private static com.etheller.warsmash.viewer5.handlers.w3x.War3MapViewer pendingReplicaViewer;
@@ -190,6 +197,7 @@ public final class EngineWorkerMain {
 			app.runPending();
 			activatePendingReplica();
 			dispatchPendingWeWarMap();
+			dispatchPendingWeWarRelayMap();
 
 			// Logical dims here; HiDpiWebGL30 scales to back buffer.
 			Gdx.gl.glViewport(0, 0, graphics.getWidth(), graphics.getHeight());
@@ -328,6 +336,7 @@ public final class EngineWorkerMain {
 			realEngine.setScreen(realMenuScreen);
 			postMessage("engine-worker: setScreen(WarsmashGdxMenuScreen) returned");
 			dispatchPendingWeWarMap();
+			dispatchPendingWeWarRelayMap();
 		}
 		catch (final Throwable t) {
 			postMessage("engine-worker: real-menu launch FAILED — " + t);
@@ -501,6 +510,8 @@ public final class EngineWorkerMain {
 					+ "  if (d.kind === 'scroll')  { if (self.__onScroll)  self.__onScroll(+d.dx, +d.dy); return; }"
 					+ "  if (d.kind === 'resize')  { if (self.__onResize)  self.__onResize(d.cssWidth|0, d.cssHeight|0, d.pixelWidth|0, d.pixelHeight|0); return; }"
 					+ "  if (d.kind === 'wewar-load-map') { if (self.__onWeWarMap) self.__onWeWarMap(String(d.json || ''), d.localPlayerIndex|0, d.authoritative === true); return; }"
+					+ "  if (d.kind === 'wewar-start-relay-map') { if (self.__onWeWarRelayMap) self.__onWeWarRelayMap(String(d.json || ''), d.localPlayerIndex|0, String(d.sessionToken || '0'), d.serverSlot|0, Array.isArray(d.serverSlots) ? d.serverSlots.join(',') : ''); return; }"
+					+ "  if (d.kind === 'wewar-net-frame') { if (self.__onWeWarRelayFrame) self.__onWeWarRelayFrame(d.bytes || new Int8Array(0)); return; }"
 					+ "  if (d.kind === 'wewar-authority-snapshot') { if (self.__onWeWarSnapshot) self.__onWeWarSnapshot(JSON.stringify(d.snapshot || d)); return; }"
 					+ "});")
 	private static native void registerInitHandler(InitCallback cb);
@@ -526,6 +537,8 @@ public final class EngineWorkerMain {
 		setOnScroll((dx, dy) -> input.postScroll(dx, dy));
 		setOnResize(EngineWorkerMain::handleResize);
 		setOnWeWarMap(EngineWorkerMain::requestWeWarMap);
+		setOnWeWarRelayMap(EngineWorkerMain::requestWeWarRelayMap);
+		setOnWeWarRelayFrame(com.etheller.warsmash.html.network.PlatformRelayClient::receive);
 		setOnWeWarSnapshot(EngineWorkerMain::requestAuthoritySnapshot);
 	}
 
@@ -549,6 +562,35 @@ public final class EngineWorkerMain {
 			}
 			catch (final Throwable t) {
 				postMessage("engine-worker: wewar map rejected — " + t);
+			}
+		});
+	}
+
+	private static void requestWeWarRelayMap(final String json, final int localPlayerIndex,
+			final String sessionToken, final int serverSlot, final String serverSlots) {
+		if ((json == null) || json.trim().isEmpty()) {
+			postMessage("engine-worker: rejected empty relay wewar map");
+			return;
+		}
+		app.postRunnable(() -> {
+			try {
+				com.etheller.warsmash.parsers.wewar.WeWarMapData.fromJson(gameDataSource, json);
+				pendingWeWarRelayMapJson = json;
+				pendingWeWarRelayLocalPlayerIndex = Math.max(0, localPlayerIndex);
+				pendingWeWarRelaySessionToken = (sessionToken == null || sessionToken.isEmpty()) ? "0" : sessionToken;
+				pendingWeWarRelayServerSlot = Math.max(0, serverSlot);
+				pendingWeWarRelayServerSlots = serverSlots == null ? "" : serverSlots;
+				pendingWeWarMapJson = null;
+				authoritativeReplicaRequested = false;
+				activeReplica = null;
+				pendingReplicaViewer = null;
+				pendingAuthoritySnapshots.clear();
+				pendingAuthorityHasFullSnapshot = false;
+				postMessage("engine-worker: relay wewar map validated");
+				dispatchPendingWeWarRelayMap();
+			}
+			catch (final Throwable t) {
+				postMessage("engine-worker: relay wewar map rejected — " + t);
 			}
 		});
 	}
@@ -619,6 +661,61 @@ public final class EngineWorkerMain {
 		realMenuScreen.getMenuUI().startMap("runtime.wewar.json");
 	}
 
+	private static void dispatchPendingWeWarRelayMap() {
+		if ((pendingWeWarRelayMapJson == null) || (weWarMapSource == null) || (realMenuScreen == null)
+				|| (realMenuScreen.getMenuUI() == null)) {
+			return;
+		}
+		final String json = pendingWeWarRelayMapJson;
+		final String sessionToken = pendingWeWarRelaySessionToken;
+		final int serverSlot = pendingWeWarRelayServerSlot;
+		final String serverSlots = pendingWeWarRelayServerSlots;
+		pendingWeWarRelayMapJson = null;
+		pendingWeWarRelaySessionToken = null;
+		pendingWeWarRelayServerSlots = null;
+		weWarMapSource.put("runtime.wewar.json", json.getBytes(StandardCharsets.UTF_8));
+		final IntIntMap serverSlotToMapSlot = new IntIntMap();
+		final IntIntMap mapSlotToServerSlot = new IntIntMap();
+		boolean hasSlot = false;
+		if (serverSlots != null && !serverSlots.isEmpty()) {
+			final String[] parts = serverSlots.split(",");
+			for (final String part : parts) {
+				try {
+					final int slot = Integer.parseInt(part.trim());
+					serverSlotToMapSlot.put(slot, slot);
+					mapSlotToServerSlot.put(slot, slot);
+					hasSlot = true;
+				}
+				catch (final NumberFormatException ignored) {
+				}
+			}
+		}
+		if (!hasSlot) {
+			serverSlotToMapSlot.put(serverSlot, pendingWeWarRelayLocalPlayerIndex);
+			mapSlotToServerSlot.put(pendingWeWarRelayLocalPlayerIndex, serverSlot);
+		}
+		postMessage("engine-worker: launching relay wewar map for server slot " + serverSlot);
+		realMenuScreen.getMenuUI().startMultiplayerGameDirect(
+				"runtime.wewar.json",
+				parseLong(sessionToken),
+				com.etheller.warsmash.html.network.WebGameClientStarter.encodePeerId(
+						com.etheller.warsmash.html.network.WebGameClientStarter.PLATFORM_RELAY_HOST_ID),
+				0,
+				serverSlot,
+				serverSlotToMapSlot,
+				mapSlotToServerSlot,
+				com.etheller.warsmash.networking.MultiplayerLobbyConfig.empty());
+	}
+
+	private static long parseLong(final String value) {
+		try {
+			return Long.parseLong(value == null ? "0" : value);
+		}
+		catch (final NumberFormatException ignored) {
+			return 0L;
+		}
+	}
+
 	/**
 	 * Re-size the OffscreenCanvas back buffer + propagate to libGDX. Called
 	 * from the main thread's debounced window-resize handler. Skips if dims
@@ -667,6 +764,12 @@ public final class EngineWorkerMain {
 	@JSBody(params = { "fn" }, script = "self.__onWeWarMap = fn;")
 	private static native void setOnWeWarMap(WeWarMapHandler fn);
 
+	@JSBody(params = { "fn" }, script = "self.__onWeWarRelayMap = fn;")
+	private static native void setOnWeWarRelayMap(WeWarRelayMapHandler fn);
+
+	@JSBody(params = { "fn" }, script = "self.__onWeWarRelayFrame = fn;")
+	private static native void setOnWeWarRelayFrame(WeWarRelayFrameHandler fn);
+
 	@JSBody(params = { "fn" }, script = "self.__onWeWarSnapshot = fn;")
 	private static native void setOnWeWarSnapshot(WeWarSnapshotHandler fn);
 
@@ -688,6 +791,16 @@ public final class EngineWorkerMain {
 	@org.teavm.jso.JSFunctor
 	interface WeWarMapHandler extends JSObject {
 		void accept(String json, int localPlayerIndex, boolean authoritative);
+	}
+
+	@org.teavm.jso.JSFunctor
+	interface WeWarRelayMapHandler extends JSObject {
+		void accept(String json, int localPlayerIndex, String sessionToken, int serverSlot, String serverSlots);
+	}
+
+	@org.teavm.jso.JSFunctor
+	interface WeWarRelayFrameHandler extends JSObject {
+		void accept(Int8Array bytes);
 	}
 
 	@org.teavm.jso.JSFunctor

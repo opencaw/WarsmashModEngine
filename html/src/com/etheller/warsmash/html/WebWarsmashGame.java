@@ -89,34 +89,22 @@ public class WebWarsmashGame extends WarsmashGdxMultiScreenGame {
 		// task didn't run), in which case we degrade to single-player and
 		// log a status line for diagnosis.
 		try {
+			com.etheller.warsmash.networking.NetworkPlatform.installGameClientStarter(
+					new com.etheller.warsmash.html.network.WebGameClientStarter());
+			final com.etheller.warsmash.html.network.WebMultiplayerCoordinator coord =
+					com.etheller.warsmash.html.network.WebMultiplayerCoordinator.get();
+			coord.attachGame(this);
+			com.etheller.warsmash.networking.DesyncReport.install(
+					com.etheller.warsmash.html.network.WebDesyncReportBridge.HANDLER);
+			com.etheller.warsmash.networking.DesyncReport.installClientInfoSupplier(
+					com.etheller.warsmash.html.network.WebDesyncReportBridge.CLIENT_INFO_SUPPLIER);
 			final boolean ok = com.etheller.warsmash.html.network.WebRtcOrderedTransport.get()
 					.ensureInitialized(com.etheller.warsmash.html.network.WarsmashWebGameId.UUID);
 			if (ok) {
-				com.etheller.warsmash.networking.NetworkPlatform.installGameClientStarter(
-						new com.etheller.warsmash.html.network.WebGameClientStarter());
-				// Force-init the coordinator so its global function exports
-				// (warsmashHostLobby / warsmashJoinLobby / warsmashStartGame
-				// / etc.) are bound for the index.html DOM overlay to call.
-				// Hand it a reference to ourselves so it can reach MenuUI
-				// when the user clicks Start (current screen → MenuUI →
-				// startMultiplayerGameDirect).
-				final com.etheller.warsmash.html.network.WebMultiplayerCoordinator coord =
-						com.etheller.warsmash.html.network.WebMultiplayerCoordinator.get();
-				coord.attachGame(this);
-				// Install web desync-report handler — postMessages the main
-				// thread so it can render the diagnostic overlay (DOM-level,
-				// since the engine's libGDX UI is in the worker).
-				com.etheller.warsmash.networking.DesyncReport.install(
-						com.etheller.warsmash.html.network.WebDesyncReportBridge.HANDLER);
-				// Also install the client-info supplier — embeds the worker's
-				// navigator.userAgent + platform into each peer's state dump
-				// so the combined report shows everyone's environment.
-				com.etheller.warsmash.networking.DesyncReport.installClientInfoSupplier(
-						com.etheller.warsmash.html.network.WebDesyncReportBridge.CLIENT_INFO_SUPPLIER);
 				status("multiplayer: Poki Netlib bridge initialised; client starter + coordinator installed");
 			}
 			else {
-				status("multiplayer: bridge init returned false — single-player only");
+				status("multiplayer: bridge init returned false — platform relay client starter installed");
 			}
 		}
 		catch (final Throwable t) {

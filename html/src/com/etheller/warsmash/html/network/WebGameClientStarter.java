@@ -28,6 +28,7 @@ import net.warsmash.networking.udp.OrderedUdpCommuncation;
  * as bytes/int so {@code MenuUI} doesn't need a web-vs-desktop split.
  */
 public final class WebGameClientStarter implements NetworkPlatform.GameClientStarter {
+	public static final String PLATFORM_RELAY_HOST_ID = "platform-relay";
 
 	/** Convenience: pack a peer id into the engine's {@code hostInetAddress} byte[]. */
 	public static byte[] encodePeerId(final String peerId) {
@@ -68,8 +69,11 @@ public final class WebGameClientStarter implements NetworkPlatform.GameClientSta
 		// reuse a stale loopback.
 		final OrderedUdpCommuncation transport;
 		final WarsmashClientParser usedParser;
-		final boolean isHostSelf = hostPeerId.equals(WebRtcOrderedTransport.get().getSelfId());
-		if (isHostSelf) {
+		if (PLATFORM_RELAY_HOST_ID.equals(hostPeerId)) {
+			transport = new PlatformRelayClient(parser);
+			usedParser = parser;
+		}
+		else if (hostPeerId.equals(WebRtcOrderedTransport.get().getSelfId())) {
 			final WebMultiplayerCoordinator.PendingHostStart pending = WebMultiplayerCoordinator.consumePendingHostStart();
 			if (pending == null) {
 				throw new IllegalStateException("Host self-start triggered but no PendingHostStart was registered on the coordinator");

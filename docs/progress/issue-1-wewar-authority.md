@@ -259,3 +259,42 @@
 ### 验证计划
 
 - 重建 `:html:buildEngineWorker`，确认生成 worker 后浏览器请求字体和其他远端资源时 URL 带 `v=`。
+
+## 2026-07-17 补充：平台 WebSocket relay 接入原生多人客户端
+
+### 遇到的问题
+
+1. 原生 RTS 不应继续由权威快照副本驱动画面，否则 UI、动画、技能和音效容易和 Warsmash 本地机制不一致。
+2. 平台上一版只做到 JSON 命令中继，尚未接入 Warsmash 原生二进制 lockstep 包。
+3. 现有 web 多人 transport 依赖 WebRTC/P2P；当前方向要求平台 WebSocket 作为房主/中继。
+
+### 已确认的证据
+
+- `WarsmashClient` 可以通过注入 `OrderedUdpCommuncation` transport 工作，不强制依赖 UDP 或 WebRTC。
+- `MenuUI.startMultiplayerGameDirect()` 已经是原生多人启动路径，会创建 `WarsmashClient`、order listener 和 turn manager。
+- worker 与主线程之间已有 `postMessage` 桥，可以传递 `Int8Array` 二进制帧。
+
+### 尝试过的方案
+
+- 不在引擎里继续补权威副本 UI 细节；原生 RTS 改走完整多人客户端。
+- 保留旧 WebRTC transport，不删除已有 Poki/Netlib 路径。
+- 新增平台 relay transport，只在 host 标识为 `platform-relay` 时启用。
+
+### 最终处理
+
+- 新增 `PlatformRelayClient`，继承 `OrderedUdpCommuncation`，通过 `wewar-net-send` 发送二进制帧，通过 `wewar-net-frame` 接收服务端二进制帧。
+- `WebGameClientStarter` 识别 `platform-relay` host 标识，创建 `PlatformRelayClient` 而不是 WebRTC client。
+- `WebWarsmashGame` 始终安装 web client starter；WebRTC 初始化失败时也不影响平台 relay。
+- `EngineWorkerMain` 新增 `wewar-start-relay-map` 消息，缓存 wewar 地图 JSON 后调用 `startMultiplayerGameDirect()`。
+- `EngineWorkerMain` 新增 `wewar-net-frame` 消息入口，直接投递给 `PlatformRelayClient.receive()`。
+
+### 验证结果
+
+- `./gradlew :core:test :html:buildEngineWorker` 通过。
+- 浏览器运行页日志出现 `engine-worker: launching relay wewar map for server slot 0`。
+- 浏览器进入 `WarsmashGdxMapScreen`，未出现权威快照回放日志。
+
+### 剩余边界
+
+- WebRTC/P2P 多人路径仍保留；平台 relay 目前只覆盖 WeWar 运行页的原生 RTS 模式。
+- 平台侧的等待房间、开始按钮、迟到玩家拒绝和完整 desync report 聚合还需要继续在平台仓库完善。
