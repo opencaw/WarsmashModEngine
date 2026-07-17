@@ -271,6 +271,7 @@ async function w3FetchEngineAssets() {
 // texture, sound and data bytes are loaded lazily by RemoteResourceDataSource.
 self.__wewarResourcePaths = [];
 self.__wewarResourceMap = new Map();
+self.__wewarResourceVersions = new Map();
 self.__wewarResourceBytes = new Map();
 const WEWAR_REMOTE_PRELOAD_EXACT = [
 	'Fonts/wewar-ui.fnt',
@@ -336,17 +337,33 @@ async function w3FetchRemoteResourceManifest() {
 			return;
 		}
 		const body = await response.json();
-		const paths = Array.isArray(body.paths) ? body.paths : [];
-		for (const path of paths) {
+		const resources = Array.isArray(body.resources)
+			? body.resources
+			: (Array.isArray(body.paths) ? body.paths.map((path) => ({ path })) : []);
+		for (const resource of resources) {
+			const path = resource && resource.path;
+			if (typeof path !== 'string') continue;
 			const canonical = String(path).replace(/\\/g, '/');
+			const key = normalizeWeWarResourcePath(canonical);
 			self.__wewarResourcePaths.push(canonical);
-			self.__wewarResourceMap.set(normalizeWeWarResourcePath(canonical), canonical);
+			self.__wewarResourceMap.set(key, canonical);
+			if (typeof resource.sha256 === 'string' && resource.sha256) {
+				self.__wewarResourceVersions.set(key, resource.sha256);
+			}
 		}
-		self.postMessage('engine-worker-boot: indexed ' + paths.length + ' remote game resources');
+		self.postMessage('engine-worker-boot: indexed ' + self.__wewarResourcePaths.length + ' remote game resources');
 	}
 	catch (error) {
 		self.postMessage('engine-worker-boot: remote resource manifest failed: ' + error);
 	}
+}
+function w3RemoteResourceUrl(canonical) {
+	const key = normalizeWeWarResourcePath(canonical);
+	const params = new URLSearchParams();
+	params.set('path', canonical);
+	const version = self.__wewarResourceVersions.get(key);
+	if (version) params.set('v', version);
+	return '/api/game-assets/file?' + params.toString();
 }
 function w3SelectRemotePreloadResources() {
 	const selected = [];
@@ -375,7 +392,7 @@ function w3SelectRemotePreloadResources() {
 async function w3FetchRemoteResourceAsync(canonical) {
 	const key = normalizeWeWarResourcePath(canonical);
 	if (self.__wewarResourceBytes.has(key)) return self.__wewarResourceBytes.get(key).byteLength;
-	const response = await fetch('/api/game-assets/file?path=' + encodeURIComponent(canonical), { cache: 'default' });
+	const response = await fetch(w3RemoteResourceUrl(canonical), { cache: 'default' });
 	if (!response.ok) throw new Error('HTTP ' + response.status);
 	const buffer = await response.arrayBuffer();
 	const bytes = new Int8Array(buffer);
@@ -428,7 +445,7 @@ self.__wewarReadResource = function(path) {
 	const canonical = self.__wewarResourceMap.get(key);
 	if (!canonical) return null;
 	const request = new XMLHttpRequest();
-	request.open('GET', '/api/game-assets/file?path=' + encodeURIComponent(canonical), false);
+	request.open('GET', w3RemoteResourceUrl(canonical), false);
 	request.responseType = 'arraybuffer';
 	try { request.send(null); }
 	catch (error) {

@@ -231,3 +231,31 @@
 
 - 当前 Web 字体仍依赖本机资源目录里的预生成位图字体，不是完整动态字体系统。
 - 权威模式下的 F1 已过滤未绑定英雄；鼠标直接点击旧残留对象的问题通过完整快照隐藏处理，后续仍应在更大地图上继续验证选择命中链路。
+
+## 2026-07-17 补充：远端资源 URL 增加内容版本
+
+### 遇到的问题
+
+1. 用户禁用浏览器缓存后字体恢复正常，说明 worker 仍可能按旧 URL 命中旧字体图集。
+2. worker 旧逻辑只读取 manifest 的 `paths`，请求 `/api/game-assets/file?path=...`，资源更新时 URL 不变。
+3. 浏览器可以按旧响应的 immutable 缓存继续使用旧字体，导致页面文字仍显示方框。
+
+### 已确认的证据
+
+- 平台资源 manifest 已有 SHA256 列，可以用于内容版本。
+- 字体资源文件已经重新生成，但旧 worker 请求 URL 没有版本参数。
+
+### 尝试过的方案
+
+- 保留旧 `paths` 兼容逻辑，避免平台 manifest 还没升级时 worker 直接不可用。
+- 新增 `resources` 解析路径时记录每个资源的 sha256，作为后续 fetch 和同步 XHR 的版本参数。
+
+### 最终处理
+
+- `engine-worker-boot.js` 新增 `self.__wewarResourceVersions`。
+- 解析 manifest 时优先读取 `resources[].path/sha256`，没有 `resources` 时退回旧 `paths`。
+- 异步预取和同步读取都通过统一的 `w3RemoteResourceUrl()` 生成 `/api/game-assets/file?path=...&v=sha256`。
+
+### 验证计划
+
+- 重建 `:html:buildEngineWorker`，确认生成 worker 后浏览器请求字体和其他远端资源时 URL 带 `v=`。
