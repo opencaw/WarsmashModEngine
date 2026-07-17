@@ -1,7 +1,5 @@
 package com.etheller.warsmash.viewer5.handlers.w3x.simulation;
 
-import java.awt.geom.Point2D;
-import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -26,6 +24,7 @@ import com.etheller.interpreter.ast.scope.variableevent.VariableEvent;
 import com.etheller.warsmash.parsers.jass.scope.CommonTriggerExecutionScope;
 import com.etheller.warsmash.units.DataTable;
 import com.etheller.warsmash.units.ObjectData;
+import com.etheller.warsmash.util.RgbaImage;
 import com.etheller.warsmash.util.War3ID;
 import com.etheller.warsmash.util.WarsmashConstants;
 import com.etheller.warsmash.viewer5.handlers.w3x.AnimationTokens.PrimaryTag;
@@ -58,6 +57,7 @@ import com.etheller.warsmash.viewer5.handlers.w3x.simulation.data.CItemData;
 import com.etheller.warsmash.viewer5.handlers.w3x.simulation.data.CUnitData;
 import com.etheller.warsmash.viewer5.handlers.w3x.simulation.data.CUpgradeData;
 import com.etheller.warsmash.viewer5.handlers.w3x.simulation.pathing.CPathfindingProcessor;
+import com.etheller.warsmash.viewer5.handlers.w3x.simulation.pathing.PathingPoint;
 import com.etheller.warsmash.viewer5.handlers.w3x.simulation.players.CAllianceType;
 import com.etheller.warsmash.viewer5.handlers.w3x.simulation.players.CMapControl;
 import com.etheller.warsmash.viewer5.handlers.w3x.simulation.players.CPlayer;
@@ -257,6 +257,154 @@ public class CSimulation implements CPlayerAPI, CFogMaskSettings {
 		return this.units;
 	}
 
+	public List<CItem> getItems() {
+		return this.items;
+	}
+
+	public List<CPlayer> getPlayers() {
+		return this.players;
+	}
+
+	/**
+	 * Stable hash over critical simulation state for lockstep desync
+	 * detection. Computed by XOR-of-per-unit hashes — order-independent,
+	 * so the result doesn't depend on this.units' iteration order (which
+	 * could in principle differ between machines if removal timing differs).
+	 *
+	 * <p>What we hash, per unit: handleId + position (x, y) + life + mana +
+	 * playerIndex. That's the minimum to catch combat / movement / income
+	 * divergence, which covers the dominant desync sources for a lockstep
+	 * RTS. We could expand later (orders queue, buffs, cooldowns) if a
+	 * desync slips through this.
+	 *
+	 * <p>Cost: ~50ns per unit, ~10us for a heavy 200-unit game. Cheap
+	 * enough to run every turn; sampling every Nth turn saves wire bytes
+	 * but the local CPU saving is rounding error.
+	 */
+	public long computeStateHash() {
+		long total = 0L;
+		for (final CUnit unit : this.units) {
+			long h = 0xcbf29ce484222325L; // FNV-1a 64-bit offset basis
+			h = mixHash(h, unit.getHandleId());
+			h = mixHash(h, Float.floatToRawIntBits(unit.getX()));
+			h = mixHash(h, Float.floatToRawIntBits(unit.getY()));
+			h = mixHash(h, Float.floatToRawIntBits(unit.getLife()));
+			h = mixHash(h, Float.floatToRawIntBits(unit.getMana()));
+			h = mixHash(h, unit.getPlayerIndex());
+			total ^= h;
+		}
+		for (final CItem item : this.items) {
+			long h = 0x2f6e2b1d4c3a5978L;
+			h = mixHash(h, item.getHandleId());
+			h = mixHash(h, item.getTypeId().getValue());
+			h = mixHash(h, Float.floatToRawIntBits(item.getX()));
+			h = mixHash(h, Float.floatToRawIntBits(item.getY()));
+			h = mixHash(h, Float.floatToRawIntBits(item.getLife()));
+			h = mixHash(h, item.getCharges());
+			h = mixHash(h, item.isHidden() ? 1 : 0);
+			total ^= h;
+		}
+		for (final CDestructable destructable : this.destructables) {
+			long h = 0x6197f8ab20d43e5cL;
+			h = mixHash(h, destructable.getHandleId());
+			h = mixHash(h, Float.floatToRawIntBits(destructable.getX()));
+			h = mixHash(h, Float.floatToRawIntBits(destructable.getY()));
+			h = mixHash(h, Float.floatToRawIntBits(destructable.getLife()));
+			h = mixHash(h, destructable.isBlighted() ? 1 : 0);
+			total ^= h;
+		}
+		for (final CPlayer player : this.players) {
+			long h = 0x17c5a42d9be6038fL;
+			h = mixHash(h, player.getId());
+			h = mixHash(h, player.getGold());
+			h = mixHash(h, player.getLumber());
+			h = mixHash(h, player.getFoodUsed());
+			h = mixHash(h, player.getFoodCap());
+			total ^= h;
+		}
+		// Debug-only desync injection point — incremented by manual
+		// tooling (window.desyncTest() in the web build) to force a
+		// hash divergence on a single client, used to verify the desync
+		// detection scaffolding is wired correctly. Always 0 in real games.
+		return total ^ (this.debugDesyncSalt * 0x9E3779B97F4A7C15L);
+	}
+
+	/** Debug-only counter; always 0 in real games. See
+	 *  {@link #computeStateHash} and {@link #debugBumpDesyncSalt}. */
+	private long debugDesyncSalt = 0L;
+
+	public void debugBumpDesyncSalt() {
+		this.debugDesyncSalt++;
+	}
+
+	/**
+	 * Dump per-unit critical state as plain text, used by the desync
+	 * diagnostic overlay so the user has something concrete to share with
+	 * developers. Sorted by handleId so the same simulation produces the
+	 * same dump regardless of internal list ordering — makes it easy to
+	 * diff dumps from different clients side-by-side.
+	 */
+	public String dumpDebugState() {
+		final java.util.List<CUnit> sortedUnits = new java.util.ArrayList<>(this.units);
+		java.util.Collections.sort(sortedUnits, new java.util.Comparator<CUnit>() {
+			@Override
+			public int compare(final CUnit a, final CUnit b) {
+				return Integer.compare(a.getHandleId(), b.getHandleId());
+			}
+		});
+		final StringBuilder sb = new StringBuilder();
+		// Per-peer client environment (browser/userAgent on web, etc.).
+		// Empty on desktop unless a supplier was installed. Embedded here
+		// so the server's combined report shows each peer's platform side
+		// by side — handy for triaging cross-browser / cross-OS desyncs.
+		final String clientInfo = com.etheller.warsmash.networking.DesyncReport.getClientInfo();
+		if (!clientInfo.isEmpty()) {
+			sb.append("client: ").append(clientInfo).append('\n');
+		}
+		sb.append("debugDesyncSalt = ").append(this.debugDesyncSalt).append('\n');
+		sb.append("units (").append(sortedUnits.size()).append("):\n");
+		for (final CUnit u : sortedUnits) {
+			sb.append("  handle=").append(u.getHandleId())
+				.append(" type=").append(u.getTypeId().asStringValue())
+				.append(" owner=").append(u.getPlayerIndex())
+				.append(" x=").append(u.getX())
+				.append(" y=").append(u.getY())
+				.append(" life=").append(u.getLife())
+				.append(" mana=").append(u.getMana())
+				.append(" dmgCount=").append(u.getDamageEventCount());
+			// Include the last damage event for units that have taken any damage —
+			// converts "life differs by 1.5" into "peer A took 1 more hit from
+			// unit X on tick Y," which is what we actually need to debug.
+			if (u.getLastDamageTick() >= 0) {
+				sb.append(" lastDmg=").append(u.getLastDamageAmount())
+					.append("@t").append(u.getLastDamageTick())
+					.append(" from=").append(u.getLastDamageSourceHandle());
+				final CUnit src = this.handleIdToUnit.get(u.getLastDamageSourceHandle());
+				if (src != null) {
+					sb.append('(').append(src.getTypeId().asStringValue()).append(')');
+				}
+			}
+			// Buff keys are emitted last so the per-unit line stays readable when
+			// most units have no non-stacking buffs (common case — just appends
+			// nothing). When present, surfaces UUID-style key divergence directly.
+			final int beforeBuffs = sb.length();
+			sb.append(" buffs=");
+			final int afterTag = sb.length();
+			u.appendDebugBuffSummary(sb);
+			if (sb.length() == afterTag) {
+				sb.setLength(beforeBuffs);
+			}
+			sb.append('\n');
+		}
+		return sb.toString();
+	}
+
+	private static long mixHash(long h, final long value) {
+		h ^= value;
+		h *= 0x100000001b3L; // FNV-1a 64-bit prime
+		return h;
+	}
+
 	public List<CDestructable> getDestructables() {
 		return this.destructables;
 	}
@@ -290,7 +438,7 @@ public class CSimulation implements CPlayerAPI, CFogMaskSettings {
 	}
 
 	public CUnit internalCreateUnit(final War3ID typeId, final int playerIndex, final float x, final float y,
-			final float facing, final BufferedImage buildingPathingPixelMap) {
+			final float facing, final RgbaImage buildingPathingPixelMap) {
 		final CUnit unit = this.unitData.create(this, playerIndex, typeId, x, y, facing, buildingPathingPixelMap,
 				this.handleIdAllocator);
 		this.newUnits.add(unit);
@@ -481,7 +629,7 @@ public class CSimulation implements CPlayerAPI, CFogMaskSettings {
 
 	public void findNaiveSlowPath(final CUnit ignoreIntersectionsWithThisUnit,
 			final CUnit ignoreIntersectionsWithThisSecondUnit, final float startX, final float startY,
-			final Point2D.Float goal, final PathingGrid.MovementType movementType, final float collisionSize,
+			final PathingPoint goal, final PathingGrid.MovementType movementType, final float collisionSize,
 			final boolean allowSmoothing, final CBehaviorMove queueItem) {
 		final int playerIndex = queueItem.getUnit().getPlayerIndex();
 		this.pathfindingProcessors[playerIndex].findNaiveSlowPath(ignoreIntersectionsWithThisUnit,
@@ -505,6 +653,11 @@ public class CSimulation implements CPlayerAPI, CFogMaskSettings {
 		for (final CPlayer player : this.players) {
 			player.updateFogModifiersAfterUnits(this);
 		}
+	}
+
+	/** Recomputes authoritative visibility immediately after map/bootstrap changes. */
+	public void refreshFogOfWar() {
+		updateFogOfWar();
 	}
 
 	public void update() {
@@ -585,16 +738,26 @@ public class CSimulation implements CPlayerAPI, CFogMaskSettings {
 		checkTimeOfDayEvents(timeOfDayBefore, timeOfDayAfter);
 		this.onTickTriggers.addAll(this.addedOnTickTriggers);
 		this.addedOnTickTriggers.clear();
-		for (final Trigger trigger : this.onTickTriggers) {
-			final TriggerExecutionScope triggerScope = trigger.getTriggerExecutionScope();
-			if (trigger.evaluate(this.globalScope, triggerScope)) {
-				trigger.execute(this.globalScope, triggerScope);
+		if (this.globalScope != null) {
+			for (final Trigger trigger : this.onTickTriggers) {
+				final TriggerExecutionScope triggerScope = trigger.getTriggerExecutionScope();
+				if (trigger.evaluate(this.globalScope, triggerScope)) {
+					trigger.execute(this.globalScope, triggerScope);
+				}
 			}
 		}
 		this.onTickTriggers.removeAll(this.removedOnTickTriggers);
 		this.removedOnTickTriggers.clear();
 
-		this.globalScope.runThreads();
+		if (this.globalScope != null) {
+			try {
+				this.globalScope.runThreads();
+			}
+			catch (final Throwable t) {
+				System.out.println("[sim-tick] game JASS scope crashed: " + describeWithCauses(t));
+				throw t;
+			}
+		}
 
 		this.runningPostUpdateCallbacks.clear();
 		this.runningPostUpdateCallbacks.addAll(this.postUpdateCallbacks);
@@ -632,6 +795,11 @@ public class CSimulation implements CPlayerAPI, CFogMaskSettings {
 		this.removedUnits.clear();
 	}
 
+	/** Applies unit additions/removals issued between authoritative ticks. */
+	public void flushPendingUnitChanges() {
+		finishAddingNewUnits();
+	}
+
 	public float getGameTimeOfDay() {
 		if ((this.falseTimeOfDay != null) && this.falseTimeOfDay.isInitialized()) {
 			return this.falseTimeOfDay.getTimeOfDay();
@@ -642,6 +810,16 @@ public class CSimulation implements CPlayerAPI, CFogMaskSettings {
 
 	public void setGameTimeOfDay(final float value) {
 		this.nextGameTime = value;
+	}
+
+	/** Sets bootstrap time without waiting for the next simulation turn. */
+	public void setGameTimeOfDayImmediate(final float value) {
+		final float dayHours = this.gameplayConstants.getGameDayHours();
+		final float normalized = ((value % dayHours) + dayHours) % dayHours;
+		this.currentGameDayTimeElapsed = (normalized / dayHours) * this.gameplayConstants.getGameDayLength();
+		this.nextGameTime = null;
+		this.daytime = (normalized >= this.gameplayConstants.getDawnTimeGameHours())
+				&& (normalized < this.gameplayConstants.getDuskTimeGameHours());
 	}
 
 	private void checkTimeOfDayEvents(final float timeOfDayBefore, final float timeOfDayAfter) {
@@ -1117,7 +1295,7 @@ public class CSimulation implements CPlayerAPI, CFogMaskSettings {
 		this.unitData.addDefaultAbilitiesToUnit(this, this.handleIdAllocator, unitTypeInstance, true, manaInitial,
 				speed, unit);
 		this.unitData.applyPlayerUpgradesToUnit(this, unit.getPlayerIndex(), unitTypeInstance, unit);
-		final BufferedImage buildingPathingPixelMap = unitTypeInstance.getBuildingPathingPixelMap();
+		final RgbaImage buildingPathingPixelMap = unitTypeInstance.getBuildingPathingPixelMap();
 		if (buildingPathingPixelMap != null) {
 			unit.regeneratePathingInstance(this, buildingPathingPixelMap);
 		}
@@ -1149,6 +1327,21 @@ public class CSimulation implements CPlayerAPI, CFogMaskSettings {
 
 	public GlobalScope getGlobalScope() {
 		return this.globalScope;
+	}
+
+	private static String describeWithCauses(final Throwable t) {
+		final StringBuilder sb = new StringBuilder();
+		Throwable cur = t;
+		int depth = 0;
+		while ((cur != null) && (depth < 8)) {
+			if (depth > 0) {
+				sb.append("\n  caused by: ");
+			}
+			sb.append(cur.getClass().getSimpleName()).append(": ").append(cur.getMessage());
+			cur = cur.getCause();
+			depth++;
+		}
+		return sb.toString();
 	}
 
 	public int getTerrainHeight(final float x, final float y) {

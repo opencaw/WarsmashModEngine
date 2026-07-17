@@ -3,6 +3,15 @@
 sourceCompatibility = 1.17
 
 sourceSets.main.java.srcDirs = [ "src/" ]
+sourceSets.test.java.srcDirs = [ "test/" ]
+
+dependencies {
+    testImplementation "org.junit.jupiter:junit-jupiter:5.10.2"
+}
+
+tasks.withType(Test).configureEach {
+    useJUnitPlatform()
+}
 
 
 eclipse.project {

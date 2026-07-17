@@ -1,6 +1,5 @@
 package com.etheller.warsmash.viewer5.handlers.w3x.simulation;
 
-import java.awt.image.BufferedImage;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumSet;
@@ -19,6 +18,7 @@ import com.etheller.interpreter.ast.scope.GlobalScope;
 import com.etheller.interpreter.ast.scope.TriggerExecutionScope;
 import com.etheller.interpreter.ast.scope.trigger.Trigger;
 import com.etheller.warsmash.parsers.jass.scope.CommonTriggerExecutionScope;
+import com.etheller.warsmash.util.RgbaImage;
 import com.etheller.warsmash.util.War3ID;
 import com.etheller.warsmash.util.WarsmashConstants;
 import com.etheller.warsmash.viewer5.handlers.w3x.AnimationTokens.PrimaryTag;
@@ -277,6 +277,15 @@ public class CUnit extends CWidget {
 
 	private final List<CUnitBehaviorChangeListener> behaviorChangeListeners = new ArrayList<>();
 
+	// Desync-diagnostic state — updated on every damage() call that lands real damage.
+	// Surfaced via CSimulation.dumpDebugState() so divergent dumps point at the
+	// specific event (which attacker, which tick, how much) instead of just the
+	// resulting life value, which is one or two FP additions removed from the cause.
+	private float lastDamageAmount;
+	private int lastDamageSourceHandle;
+	private int lastDamageTick = -1;
+	private int damageEventCount;
+
 	private transient Set<CRegion> containingRegions = new LinkedHashSet<>();
 	private transient Set<CRegion> priorContainingRegions = new LinkedHashSet<>();
 
@@ -367,7 +376,19 @@ public class CUnit extends CWidget {
 		beginBehavior(game, this.defaultBehavior);
 	}
 
-	public void regeneratePathingInstance(final CSimulation game, final BufferedImage buildingPathingPixelMap) {
+	public void regeneratePathingInstance(final CSimulation game, final RgbaImage buildingPathingPixelMap) {
+		// Some unit types (notably custom maps that omit the building pathing
+		// texture, or web builds where the asset failed to load) reach this
+		// path with a null pixel map. Without a footprint we can't blit the
+		// overlay; snap to the 64-grid and skip — the unit still roots/builds,
+		// just without a terrain pathing footprint.
+		if (buildingPathingPixelMap == null) {
+			final float snappedX = (float) Math.floor(getX() / 64f) * 64f;
+			final float snappedY = (float) Math.floor(getY() / 64f) * 64f;
+			setX(snappedX);
+			setY(snappedY);
+			return;
+		}
 		float unitX = getX();
 		float unitY = getY();
 		unitX = (float) Math.floor(unitX / 64f) * 64f;
@@ -487,9 +508,8 @@ public class CUnit extends CWidget {
 				buffKeyMap.get(buff.getStackingKey()).remove(buff);
 			}
 			catch (final Exception e) {
-				System.err.println(e.getLocalizedMessage());
-				System.err.println(e.getStackTrace().toString());
-				System.err.println("From: " + getTypeId().asStringValue());
+				System.err.println("removeNonStackingStatBuff[" + getTypeId().asStringValue() + "]: "
+						+ e.getLocalizedMessage());
 			}
 
 			buffKeyMap = this.nonStackingBuffs.get(NonStackingStatBuffType.RNGDATK);
@@ -497,9 +517,8 @@ public class CUnit extends CWidget {
 				buffKeyMap.get(buff.getStackingKey()).remove(buff);
 			}
 			catch (final Exception e) {
-				System.err.println(e.getLocalizedMessage());
-				System.err.println(e.getStackTrace().toString());
-				System.err.println("From: " + getTypeId().asStringValue());
+				System.err.println("removeNonStackingStatBuff[" + getTypeId().asStringValue() + "]: "
+						+ e.getLocalizedMessage());
 			}
 		}
 		else if (buff.getBuffType() == NonStackingStatBuffType.ALLATKPCT) {
@@ -509,9 +528,8 @@ public class CUnit extends CWidget {
 				buffKeyMap.get(buff.getStackingKey()).remove(buff);
 			}
 			catch (final Exception e) {
-				System.err.println(e.getLocalizedMessage());
-				System.err.println(e.getStackTrace().toString());
-				System.err.println("From: " + getTypeId().asStringValue());
+				System.err.println("removeNonStackingStatBuff[" + getTypeId().asStringValue() + "]: "
+						+ e.getLocalizedMessage());
 			}
 
 			buffKeyMap = this.nonStackingBuffs.get(NonStackingStatBuffType.RNGDATKPCT);
@@ -519,9 +537,8 @@ public class CUnit extends CWidget {
 				buffKeyMap.get(buff.getStackingKey()).remove(buff);
 			}
 			catch (final Exception e) {
-				System.err.println(e.getLocalizedMessage());
-				System.err.println(e.getStackTrace().toString());
-				System.err.println("From: " + getTypeId().asStringValue());
+				System.err.println("removeNonStackingStatBuff[" + getTypeId().asStringValue() + "]: "
+						+ e.getLocalizedMessage());
 			}
 		}
 		else {
@@ -530,9 +547,8 @@ public class CUnit extends CWidget {
 				buffKeyMap.get(buff.getStackingKey()).remove(buff);
 			}
 			catch (final Exception e) {
-				System.err.println(e.getLocalizedMessage());
-				System.err.println(e.getStackTrace().toString());
-				System.err.println("From: " + getTypeId().asStringValue());
+				System.err.println("removeNonStackingStatBuff[" + getTypeId().asStringValue() + "]: "
+						+ e.getLocalizedMessage());
 			}
 		}
 		computeDerivedFields(buff.getBuffType());
@@ -1730,6 +1746,54 @@ public class CUnit extends CWidget {
 		return this.typeId;
 	}
 
+	public float getLastDamageAmount() {
+		return this.lastDamageAmount;
+	}
+
+	public int getLastDamageSourceHandle() {
+		return this.lastDamageSourceHandle;
+	}
+
+	public int getLastDamageTick() {
+		return this.lastDamageTick;
+	}
+
+	public int getDamageEventCount() {
+		return this.damageEventCount;
+	}
+
+	/**
+	 * Appends a compact summary of this unit's non-stacking buff keys for desync
+	 * dumps. Format: {@code TYPE=[key1,key2],TYPE2=[key3]}; empty types omitted.
+	 * Sorted by buff type ordinal and then by key string so the output is byte-
+	 * identical across peers given identical state — comparing dumps is trivial.
+	 */
+	public void appendDebugBuffSummary(final StringBuilder sb) {
+		boolean firstType = true;
+		for (final NonStackingStatBuffType type : NonStackingStatBuffType.values()) {
+			final Map<String, List<NonStackingStatBuff>> byKey = this.nonStackingBuffs.get(type);
+			if ((byKey == null) || byKey.isEmpty()) {
+				continue;
+			}
+			final List<String> keys = new ArrayList<>(byKey.keySet());
+			java.util.Collections.sort(keys);
+			if (!firstType) {
+				sb.append(',');
+			}
+			firstType = false;
+			sb.append(type.name()).append("=[");
+			boolean firstKey = true;
+			for (final String k : keys) {
+				if (!firstKey) {
+					sb.append(',');
+				}
+				firstKey = false;
+				sb.append(k);
+			}
+			sb.append(']');
+		}
+	}
+
 	/**
 	 * @return facing in DEGREES
 	 */
@@ -2919,6 +2983,13 @@ public class CUnit extends CWidget {
 						trueDamage);
 			}
 
+			if (trueDamage != 0) {
+				this.lastDamageAmount = trueDamage;
+				this.lastDamageSourceHandle = source != null ? source.getHandleId() : 0;
+				this.lastDamageTick = simulation.getGameTurnTick();
+				this.damageEventCount++;
+			}
+
 			final boolean wasAboveMax = this.life > this.maximumLife;
 			this.life -= trueDamage;
 			if ((result.computeFinalDamage() < 0) && !wasAboveMax && (this.life > this.maximumLife)) {
@@ -3148,7 +3219,7 @@ public class CUnit extends CWidget {
 			final CUnit targetUnit = (CUnit) target;
 			final CUnitType targetUnitType = targetUnit.getUnitType();
 			if (targetUnit.isBuilding() && (targetUnitType.getBuildingPathingPixelMap() != null)) {
-				final BufferedImage buildingPathingPixelMap = targetUnitType.getBuildingPathingPixelMap();
+				final RgbaImage buildingPathingPixelMap = targetUnitType.getBuildingPathingPixelMap();
 				final float targetX = target.getX();
 				final float targetY = target.getY();
 				if (canReachToPathing(range, targetUnit.getFacing(), buildingPathingPixelMap, targetX, targetY)) {
@@ -3159,7 +3230,7 @@ public class CUnit extends CWidget {
 		else if (target instanceof CDestructable) {
 			final CDestructable targetDest = (CDestructable) target;
 			final CDestructableType targetDestType = targetDest.getDestType();
-			final BufferedImage pathingPixelMap = targetDest.isDead() ? targetDestType.getPathingDeathPixelMap()
+			final RgbaImage pathingPixelMap = targetDest.isDead() ? targetDestType.getPathingDeathPixelMap()
 					: targetDestType.getPathingPixelMap();
 			final float targetX = target.getX();
 			final float targetY = target.getY();
@@ -3175,7 +3246,7 @@ public class CUnit extends CWidget {
 	}
 
 	public boolean canReachToPathing(final float range, final float rotationForPathing,
-			final BufferedImage buildingPathingPixelMap, final float targetX, final float targetY) {
+			final RgbaImage buildingPathingPixelMap, final float targetX, final float targetY) {
 		if (buildingPathingPixelMap == null) {
 			return canReach(targetX, targetY, range);
 		}
@@ -3225,7 +3296,7 @@ public class CUnit extends CWidget {
 		return false;
 	}
 
-	private int getRGBFromPixelData(final BufferedImage buildingPathingPixelMap, final int checkX, final int checkY,
+	private int getRGBFromPixelData(final RgbaImage buildingPathingPixelMap, final int checkX, final int checkY,
 			final int rotation) {
 
 		// Below: y is downwards (:()
@@ -3266,6 +3337,44 @@ public class CUnit extends CWidget {
 
 	public boolean isBoneCorpse() {
 		return this.boneCorpse;
+	}
+
+	/**
+	 * Applies authority-owned decay phase flags to a render-only replica. The
+	 * replica simulation never advances unit death timers, so these two flags must
+	 * come from the server for flesh decay, bones and hero dissipate animations to
+	 * happen at the same authoritative ticks.
+	 */
+	public void setReplicaCorpseState(final boolean corpse, final boolean boneCorpse) {
+		this.corpse = corpse;
+		this.boneCorpse = boneCorpse;
+	}
+
+	/** Updates the values consumed by the native info panel without simulating buffs. */
+	public void setReplicaDefense(final float defense, final CDefenseType defenseType) {
+		this.currentDefense = defense;
+		this.currentDefenseDisplay = Math.round(defense);
+		if (defenseType != null) {
+			this.defenseType = defenseType;
+		}
+	}
+
+	/**
+	 * Mirrors one authority build queue slot without charging local resources or
+	 * running local training logic.
+	 */
+	public void setReplicaBuildQueueItem(final int index, final War3ID rawcode,
+			final QueueItemType queueItemType) {
+		if ((index < 0) || (index >= this.buildQueue.length)) {
+			return;
+		}
+		if ((this.buildQueue[index] == null ? rawcode == null : this.buildQueue[index].equals(rawcode))
+				&& (this.buildQueueTypes[index] == queueItemType)) {
+			return;
+		}
+		this.buildQueue[index] = rawcode;
+		this.buildQueueTypes[index] = queueItemType;
+		this.stateNotifier.queueChanged();
 	}
 
 	@Override
@@ -5440,6 +5549,23 @@ public class CUnit extends CWidget {
 		this.rawcodeToCooldownExpireTime.put(abilityId.getValue(),
 				gameTurnTick + (int) StrictMath.ceil(cooldownDuration / WarsmashConstants.SIMULATION_STEP_TIME));
 		this.rawcodeToCooldownStartTime.put(abilityId.getValue(), gameTurnTick);
+		fireCooldownsChangedEvent();
+	}
+
+	/**
+	 * Mirrors a server-authoritative cooldown into a render-only simulation.
+	 * Unlike {@link #beginCooldown}, this preserves both the total duration and
+	 * the already elapsed portion while the replica simulation tick is paused.
+	 */
+	public void setReplicaCooldown(final CSimulation game, final War3ID abilityId, final float remainingSeconds,
+			final float totalSeconds) {
+		final int gameTurnTick = game.getGameTurnTick();
+		final int remainingTicks = Math.max(0,
+				(int) StrictMath.ceil(remainingSeconds / WarsmashConstants.SIMULATION_STEP_TIME));
+		final int totalTicks = Math.max(remainingTicks,
+				(int) StrictMath.ceil(totalSeconds / WarsmashConstants.SIMULATION_STEP_TIME));
+		this.rawcodeToCooldownExpireTime.put(abilityId.getValue(), gameTurnTick + remainingTicks);
+		this.rawcodeToCooldownStartTime.put(abilityId.getValue(), gameTurnTick - (totalTicks - remainingTicks));
 		fireCooldownsChangedEvent();
 	}
 

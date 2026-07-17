@@ -15,7 +15,6 @@ import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.g2d.BitmapFont;
 import com.badlogic.gdx.graphics.g2d.GlyphLayout;
 import com.badlogic.gdx.graphics.g2d.SpriteBatch;
-import com.badlogic.gdx.graphics.g2d.freetype.FreeTypeFontGenerator.FreeTypeFontParameter;
 import com.badlogic.gdx.utils.viewport.ExtendViewport;
 import com.badlogic.gdx.utils.viewport.FitViewport;
 import com.badlogic.gdx.utils.viewport.Viewport;
@@ -74,10 +73,11 @@ import com.etheller.warsmash.viewer5.Scene;
 import com.etheller.warsmash.viewer5.handlers.AbstractMdxModelViewer;
 import com.etheller.warsmash.viewer5.handlers.mdx.MdxModel;
 import com.etheller.warsmash.viewer5.handlers.w3x.War3MapViewer;
+import com.etheller.warsmash.viewer5.handlers.w3x.rendersim.ability.AbilityDataUI.SkinResolver;
 import com.etheller.warsmash.viewer5.handlers.w3x.ui.command.FocusableFrame;
 import com.hiveworkshop.rms.parsers.mdlx.MdlxLayer.FilterMode;
 
-public final class GameUI extends AbstractUIFrame implements UIFrame {
+public final class GameUI extends AbstractUIFrame implements UIFrame, SkinResolver {
 	private static final boolean SHOW_BLACKNESS_BEHIND_DIALOGS = false;
 	public static final boolean DEBUG = false;
 	public static final boolean DEBUG_LOG = false;
@@ -92,7 +92,7 @@ public final class GameUI extends AbstractUIFrame implements UIFrame {
 	private final Map<String, Texture> pathToTexture = new HashMap<>();
 	private boolean autoPosition = true;
 	private final FontGeneratorHolder fontGenerator;
-	private final FreeTypeFontParameter fontParam;
+	private final FontParameter fontParam;
 	private final Map<String, UIFrame> nameToFrame = new HashMap<>();
 	private final Viewport fdfCoordinateResolutionDummyViewport;
 	private final DataTable skinData;
@@ -122,14 +122,15 @@ public final class GameUI extends AbstractUIFrame implements UIFrame {
 		}
 		this.templates = new FrameTemplateEnvironment();
 
-		this.dynamicFontGeneratorHolder = new DynamicFontGeneratorHolder(this.modelViewer.dataSource, this.skin);
+		this.dynamicFontGeneratorHolder = DynamicFontGeneratorHolderFactory.create(this.modelViewer.dataSource,
+				this.skin);
 		this.fontGenerator = this.dynamicFontGeneratorHolder.getFontGenerator("MasterFont");
-		final FreeTypeFontParameter fontParam = new FreeTypeFontParameter();
+		final FontParameter fontParam = new FontParameter();
 		fontParam.size = 32;
 		this.font = this.fontGenerator.generateFont(fontParam);
 		fontParam.size = 20;
 		this.font20 = this.fontGenerator.generateFont(fontParam);
-		this.fontParam = new FreeTypeFontParameter();
+		this.fontParam = new FontParameter();
 		this.fdfCoordinateResolutionDummyViewport = new FitViewport(0.8f, 0.6f);
 		this.skinData = skin.getSkinsTable();
 		this.errorStrings = this.skinData.get("Errors");
@@ -226,11 +227,18 @@ public final class GameUI extends AbstractUIFrame implements UIFrame {
 		final FrameDefinitionVisitor fdfVisitor = new FrameDefinitionVisitor(this.templates,
 				dataSourceFDFParserBuilder);
 		System.err.println("Loading TOC file: " + tocFilePath);
-		try (BufferedReader reader = new BufferedReader(
-				new InputStreamReader(this.dataSource.getResourceAsStream(tocFilePath)))) {
+		final InputStream tocStream = this.dataSource.getResourceAsStream(tocFilePath);
+		if (tocStream == null) {
+			throw new IllegalArgumentException("Missing TOC file: " + tocFilePath);
+		}
+		try (BufferedReader reader = new BufferedReader(new InputStreamReader(tocStream))) {
 			String line;
 			int tocLines = 0;
 			while ((line = reader.readLine()) != null) {
+				line = line.trim();
+				if (line.isEmpty() || line.startsWith("//")) {
+					continue;
+				}
 				final FDFParser firstFileParser = dataSourceFDFParserBuilder.build(line);
 				fdfVisitor.visit(firstFileParser.program());
 				tocLines++;
@@ -1656,7 +1664,21 @@ public final class GameUI extends AbstractUIFrame implements UIFrame {
 
 	public String getTrigStr(String errorString) {
 		if (errorString.startsWith("TRIGSTR_")) {
-			errorString = this.mapStrings.get(Integer.parseInt(errorString.substring(8)));
+			// Parse just the leading digits — JASS occasionally hands us
+			// strings like "TRIGSTR_4781 |r]" where the index is followed
+			// by a colour-reset code or other trailing content. Splitting
+			// on the digit boundary lets us look up the WTS entry for the
+			// numeric part and preserve the suffix verbatim.
+			int end = 8;
+			while ((end < errorString.length()) && Character.isDigit(errorString.charAt(end))) {
+				end++;
+			}
+			if ((end > 8) && (this.mapStrings != null)) {
+				final String resolved = this.mapStrings.get(Integer.parseInt(errorString.substring(8, end)));
+				if (resolved != null) {
+					return resolved + errorString.substring(end);
+				}
+			}
 		}
 		return errorString;
 	}

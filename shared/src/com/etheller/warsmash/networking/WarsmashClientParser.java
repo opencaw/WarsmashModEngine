@@ -5,9 +5,27 @@ import java.nio.ByteBuffer;
 import net.warsmash.networking.udp.OrderedUdpClientListener;
 
 public class WarsmashClientParser implements OrderedUdpClientListener {
-	private final ServerToClientListener listener;
+	private ServerToClientListener listener;
 
 	public WarsmashClientParser(final ServerToClientListener listener) {
+		this.listener = listener;
+	}
+
+	/**
+	 * No-arg constructor for callers that need to break the construction
+	 * cycle between {@link WarsmashClient}, this parser, and the underlying
+	 * transport ({@code OrderedUdpClient} on desktop,
+	 * {@code WebRtcOrderedClient} on web). Use {@link #setListener} once the
+	 * {@link WarsmashClient} is constructed.
+	 */
+	public WarsmashClientParser() {
+	}
+
+	/**
+	 * Late-binds the listener. Pairs with the no-arg constructor; ignored if
+	 * a listener was already set via the legacy constructor.
+	 */
+	public void setListener(final ServerToClientListener listener) {
 		this.listener = listener;
 	}
 
@@ -114,6 +132,24 @@ public class WarsmashClientParser implements OrderedUdpClientListener {
 				}
 				case ServerToClientProtocol.HEARTBEAT: {
 					this.listener.heartbeat();
+					break;
+				}
+				case ServerToClientProtocol.DESYNC_DETECTED: {
+					final int gameTurnTick = buffer.getInt();
+					final int summaryLen = buffer.getInt();
+					final byte[] summaryBytes = new byte[summaryLen];
+					buffer.get(summaryBytes);
+					final String summary = new String(summaryBytes, java.nio.charset.StandardCharsets.UTF_8);
+					this.listener.desyncDetected(gameTurnTick, summary);
+					break;
+				}
+				case ServerToClientProtocol.COMBINED_DESYNC_REPORT: {
+					final int gameTurnTick = buffer.getInt();
+					final int reportLen = buffer.getInt();
+					final byte[] reportBytes = new byte[reportLen];
+					buffer.get(reportBytes);
+					final String report = new String(reportBytes, java.nio.charset.StandardCharsets.UTF_8);
+					this.listener.combinedDesyncReport(gameTurnTick, report);
 					break;
 				}
 

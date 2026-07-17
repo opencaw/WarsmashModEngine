@@ -42,10 +42,59 @@ import com.etheller.warsmash.viewer5.gl.AudioExtension;
 import com.etheller.warsmash.viewer5.gl.DynamicShadowExtension;
 import com.etheller.warsmash.viewer5.gl.Extensions;
 import com.etheller.warsmash.viewer5.gl.WireframeExtension;
+import com.etheller.warsmash.viewer5.handlers.w3x.simulation.abilitybuilder.parser.AbilityBuilderConfigLoader;
 
 public class DesktopLauncher {
 	public static void main(final String[] arg) {
 		System.out.println("Warsmash engine is starting...");
+		com.etheller.warsmash.util.ImageUtils.textureDecoder = com.etheller.warsmash.util.AwtImageUtils.DECODER;
+		com.etheller.warsmash.parsers.fdf.DynamicFontGeneratorHolderFactory.install(
+				com.etheller.warsmash.parsers.fdf.FreeTypeDynamicFontGeneratorHolder::new);
+		// Networking: desktop installs real factories that reach InetAddress / UDP.
+		// Web never installs these, so the web reachability graph stays clear of
+		// java.net.*. See com.etheller.warsmash.networking.NetworkPlatform.
+		com.etheller.warsmash.networking.NetworkPlatform.installGamingNetworkConnectionFactory(
+				gateway -> new com.etheller.warsmash.networking.uberserver.GamingNetworkConnectionImpl(gateway));
+		com.etheller.warsmash.networking.NetworkPlatform.installGameClientStarter(
+				(hostAddressBytes, hostUdpPort, viewer, sessionToken, serverSlotToMapSlot) -> {
+					final java.net.InetAddress byAddress = java.net.InetAddress.getByAddress(hostAddressBytes);
+					System.err.println("Connecting to address: " + byAddress);
+					final com.etheller.warsmash.networking.WarsmashClient client =
+							new com.etheller.warsmash.networking.WarsmashClient(byAddress, hostUdpPort, viewer,
+									sessionToken, serverSlotToMapSlot);
+					final com.etheller.warsmash.networking.WarsmashClientWriter writer = client.getWriter();
+					writer.joinGame();
+					writer.send();
+					final com.etheller.warsmash.networking.WarsmashClientSendingOrderListener orderListener =
+							new com.etheller.warsmash.networking.WarsmashClientSendingOrderListener(writer);
+					return new com.etheller.warsmash.networking.NetworkGameClientHandle() {
+						@Override
+						public com.etheller.warsmash.viewer5.handlers.w3x.simulation.players.CPlayerUnitOrderListener getOrderListener() {
+							return orderListener;
+						}
+
+						@Override
+						public void startThread() {
+							client.startThread();
+						}
+					};
+				});
+		com.etheller.warsmash.util.Platform.urlOpener = url -> {
+			try {
+				if (java.awt.Desktop.isDesktopSupported()
+						&& java.awt.Desktop.getDesktop().isSupported(java.awt.Desktop.Action.BROWSE)) {
+					java.awt.Desktop.getDesktop().browse(new java.net.URI(url));
+					return true;
+				}
+			}
+			catch (final Exception e) {
+				e.printStackTrace();
+			}
+			return false;
+		};
+		com.etheller.warsmash.MapScreenFactory.register(
+				(viewer, screenManager, menuScreen, uiOrderListener) -> new com.etheller.warsmash.WarsmashGdxMapScreen(
+						viewer, screenManager, menuScreen, uiOrderListener));
 		final LwjglApplicationConfiguration config = new LwjglApplicationConfiguration();
 		config.useGL30 = true;
 		config.gles30ContextMajorVersion = 3;
@@ -147,6 +196,7 @@ public class DesktopLauncher {
 	}
 
 	public static void loadExtensions() {
+		AbilityBuilderConfigLoader.register(DesktopAbilityBuilderConfigLoader.INSTANCE);
 		LwjglNativesLoader.load();
 		Extensions.angleInstancedArrays = new ANGLEInstancedArrays() {
 			@Override

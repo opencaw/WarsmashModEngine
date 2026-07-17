@@ -152,6 +152,42 @@ public class CAbilityInventory extends AbstractGenericNoIconAbility {
 		return this.itemsHeld[slotIndex];
 	}
 
+	public int getSlotForItem(final CItem item) {
+		for (int index = 0; index < this.itemsHeld.length; index++) {
+			if (this.itemsHeld[index] == item) return index;
+		}
+		return -1;
+	}
+
+	/**
+	 * Mirrors one authority inventory slot without firing pickup/drop gameplay
+	 * events. Item-granted abilities are still created locally so the native item
+	 * command card can forward their orders to the server.
+	 */
+	public void setReplicaItemInSlot(final CSimulation simulation, final CUnit hero, final int slotIndex,
+			final CItem item) {
+		if ((slotIndex < 0) || (slotIndex >= this.itemsHeld.length) || (this.itemsHeld[slotIndex] == item)) return;
+		final CItem previous = this.itemsHeld[slotIndex];
+		for (final CAbility ability : this.itemsHeldAbilities[slotIndex]) hero.remove(simulation, ability);
+		this.itemsHeldAbilities[slotIndex].clear();
+		if (previous != null) previous.setContainedInventory(null, null);
+		this.itemsHeld[slotIndex] = item;
+		if (item == null) return;
+		item.setHidden(true);
+		item.setContainedInventory(this, hero);
+		if (this.canUseItems) {
+			for (final War3ID abilityId : item.getItemType().getAbilityList()) {
+				final CAbilityType<?> abilityType = simulation.getAbilityData().getAbilityType(abilityId);
+				if (abilityType == null) continue;
+				final CAbility itemAbility = abilityType.createAbility(simulation.getHandleIdAllocator().createId());
+				itemAbility.setIconShowing(false);
+				itemAbility.setItemAbility(item, slotIndex);
+				hero.add(simulation, itemAbility);
+				this.itemsHeldAbilities[slotIndex].add(itemAbility);
+			}
+		}
+	}
+
 	public boolean isDropItemsOnDeath() {
 		return this.dropItemsOnDeath;
 	}

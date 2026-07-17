@@ -61,6 +61,12 @@ import com.etheller.warsmash.viewer5.handlers.w3x.ui.toggle.MeleeToggleUI;
 public class WarsmashGdxMapScreen implements InputProcessor, Screen {
 	public static final boolean ENABLE_AUDIO = true;
 	private final War3MapViewer viewer;
+
+	/** Web/multiplayer hook: lets the coordinator reach into the live
+	 *  simulation (e.g. for the manual-desync debug trigger). */
+	public War3MapViewer getViewer() {
+		return this.viewer;
+	}
 	private final Rectangle tempRect = new Rectangle();
 
 	// libGDX stuff
@@ -83,6 +89,7 @@ public class WarsmashGdxMapScreen implements InputProcessor, Screen {
 	private final WarsmashGdxMenuScreen menuScreen;
 	private final CPlayerUnitOrderListener uiOrderListener;
 	private CommonEnvironment commonEnv;
+	private GameUI gameUI;
 
 	public WarsmashGdxMapScreen(final War3MapViewer mapViewer, final WarsmashGdxMultiScreenGame screenManager,
 			final WarsmashGdxMenuScreen menuScreen, final CPlayerUnitOrderListener uiOrderListener) {
@@ -188,7 +195,8 @@ public class WarsmashGdxMapScreen implements InputProcessor, Screen {
 				cameraPresets, cameraRates, this.viewer, new RootFrameListener() {
 					@Override
 					public void onCreate(final GameUI rootFrame) {
-						WarsmashGdxMapScreen.this.viewer.setGameUI(rootFrame);
+						WarsmashGdxMapScreen.this.gameUI = rootFrame;
+						WarsmashGdxMapScreen.this.viewer.setAbilityDataUiSkinResolver(rootFrame);
 					}
 				}, this.uiOrderListener, new Runnable() {
 					@Override
@@ -217,50 +225,15 @@ public class WarsmashGdxMapScreen implements InputProcessor, Screen {
 		catch (final IOException e) {
 			throw new RuntimeException(e);
 		}
-		this.commonEnv = Jass2.loadCommon(this.viewer.mapMpq, this.uiViewport, this.uiScene, this.viewer, this.meleeUI,
-				WarsmashConstants.JASS_FILE_LIST);
+		this.commonEnv = Jass2.loadCommon(this.viewer.mapMpq, this.uiViewport, this.uiScene, this.viewer, this.gameUI,
+				this.meleeUI, WarsmashConstants.JASS_FILE_LIST);
 		this.commonEnv.main();
 	}
 
-	public static DataSource parseDataSources(final DataTable warsmashIni) {
-		final Element dataSourcesConfig = warsmashIni.get("DataSources");
-		final List<DataSourceDescriptor> dataSourcesList = new ArrayList<>();
-		final List<String> allCascPrefixes = new ArrayList<>();
-		for (int i = 0; i < dataSourcesConfig.size(); i++) {
-			final String type = dataSourcesConfig.getField("Type" + (i < 10 ? "0" : "") + i);
-			final String path = dataSourcesConfig.getField("Path" + (i < 10 ? "0" : "") + i);
-			switch (type) {
-			case "Folder": {
-				dataSourcesList.add(new FolderDataSourceDescriptor(path));
-				break;
-			}
-			case "MPQ": {
-				dataSourcesList.add(new MpqDataSourceDescriptor(path));
-				break;
-			}
-			case "CASC": {
-				final String prefixes = dataSourcesConfig.getField("Prefixes" + (i < 10 ? "0" : "") + i);
-				final List<String> parsedPrefixes = Arrays.asList(prefixes.split(","));
-				allCascPrefixes.addAll(parsedPrefixes);
-				dataSourcesList.add(new CascDataSourceDescriptor(path, parsedPrefixes));
-				break;
-			}
-			case "":
-				continue;
-			default:
-				throw new RuntimeException("Unknown data source type: " + type);
-			}
-		}
-		final DataSource baseCompoundDataSource = new CompoundDataSourceDescriptor(dataSourcesList).createDataSource();
-
-		final List<DataSource> subdirDataSourcesList = new ArrayList<>();
-//		Collections.reverse(allCascPrefixes);
-		for (final String prefix : allCascPrefixes) {
-			subdirDataSourcesList.add(new SubdirDataSource(baseCompoundDataSource, prefix + "\\"));
-		}
-		subdirDataSourcesList.add(baseCompoundDataSource);
-		return new CompoundDataSource(subdirDataSourcesList);
-	}
+	// parseDataSources moved to DataSourceAssembly so that code paths which
+	// only need the DataSource wiring (including the TeaVM web build) don't
+	// drag WarsmashGdxMapScreen — and its transitive AWT/TGA/image dependencies
+	// — into TeaVM's reachable class graph.
 
 	private void updateUIScene() {
 		this.tempRect.x = this.uiViewport.getScreenX();
@@ -323,13 +296,19 @@ public class WarsmashGdxMapScreen implements InputProcessor, Screen {
 	public void dispose() {
 		this.meleeUI.dispose();
 		this.batch.dispose();
-		this.viewer.getGameUI().dispose();
+		if (this.gameUI != null) {
+			this.gameUI.dispose();
+		}
 	}
 
 	@Override
 	public void resize(final int width, final int height) {
 //		super.resize(width, height);
 
+		// See WarsmashGdxMenuScreen.resize: changing uiViewport's min world
+		// size at runtime broke text rendering, so we leave it alone. UI
+		// scales but stays positioned correctly. Reload for pixel-perfect
+		// display at the new size.
 		this.uiViewport.update(width, height);
 		this.uiCamera.position.set(this.uiViewport.getMinWorldWidth() / 2, this.uiViewport.getMinWorldHeight() / 2, 0);
 
@@ -505,7 +484,7 @@ public class WarsmashGdxMapScreen implements InputProcessor, Screen {
 		}
 
 		@Override
-		protected void load(final InputStream src, final Object options) {
+		protected void load(final Object src, final Object options) {
 		}
 
 		@Override

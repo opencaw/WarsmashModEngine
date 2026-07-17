@@ -1,0 +1,19 @@
+{
+  "name": "warsmash-web-src",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Astro+Preact frontend for the Warsmash HTML5 port. Builds the public site (landing, multiplayer pages, engine page, asset manager) from src/. Output goes to ./dist via `npm run build`; the gradle :html:buildWebSrc task copies that into html/build/dist/webapp/. The TeaVM-compiled engine (engine-worker.js, app.js) is layered on top by other gradle tasks.",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "astro": "astro"
+  },
+  "dependencies": {
+    "@astrojs/preact": "^4.0.10",
+    "@poki/netlib": "0.0.18",
+    "astro": "^5.0.0",
+    "mdx-m3-viewer": "^5.12.0",
+    "preact": "^10.24.3"
+  }
+}

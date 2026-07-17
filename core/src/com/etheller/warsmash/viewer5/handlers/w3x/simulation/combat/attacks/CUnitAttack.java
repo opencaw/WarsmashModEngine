@@ -318,6 +318,23 @@ public abstract class CUnitAttack {
 		return this.maxDamageDisplay;
 	}
 
+	/**
+	 * Copies authority-owned combat values into a paused render replica. This does
+	 * not affect server combat; it only keeps the native unit panel and timing data
+	 * identical to the authoritative simulation.
+	 */
+	public void setReplicaCombatState(final int minimumDamage, final int maximumDamage, final int range,
+			final float cooldown, final float animationDamagePoint, final float animationBackswingPoint) {
+		this.minDamageDisplay = minimumDamage;
+		this.maxDamageDisplay = maximumDamage;
+		this.range = range;
+		this.cooldownTime = cooldown;
+		this.animationDamagePoint = animationDamagePoint;
+		this.animationDamagePointBase = animationDamagePoint;
+		this.animationBackswingPoint = animationBackswingPoint;
+		this.animationBackswingPointBase = animationBackswingPoint;
+	}
+
 	public void setPrimaryAttributePermanentDamageBonus(final int primaryAttributeDamageBonus) {
 		this.primaryAttributePermanentDamageBonus = primaryAttributeDamageBonus;
 		computeDerivedFields();

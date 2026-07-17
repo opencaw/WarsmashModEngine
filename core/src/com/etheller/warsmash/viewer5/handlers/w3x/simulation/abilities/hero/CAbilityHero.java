@@ -94,7 +94,7 @@ public class CAbilityHero extends AbstractCAbility {
 	public boolean checkBeforeQueue(final CSimulation game, final CUnit caster, final int orderId,
 			final AbilityTarget target) {
 		final War3ID orderIdAsRawtype = new War3ID(orderId);
-		learnSkill(game, caster, orderIdAsRawtype);
+		selectHeroSkill(game, caster, orderIdAsRawtype);
 		return false;
 	}
 
@@ -253,6 +253,26 @@ public class CAbilityHero extends AbstractCAbility {
 
 	public boolean isReviving() {
 		return this.reviving;
+	}
+
+	/**
+	 * Copies hero presentation state into a paused client replica. Derived combat
+	 * fields remain authority-owned and are applied from the unit snapshot.
+	 */
+	public void setReplicaState(final int level, final int experience, final int skillPoints,
+			final int strength, final int agility, final int intelligence, final String properName,
+			final boolean awaitingRevive, final boolean reviving) {
+		this.heroLevel = Math.max(1, level);
+		this.xp = Math.max(0, experience);
+		this.skillPoints = Math.max(0, skillPoints);
+		this.strength.setReplicaCurrent(strength);
+		this.agility.setReplicaCurrent(agility);
+		this.intelligence.setReplicaCurrent(intelligence);
+		if (properName != null) {
+			this.properName = properName;
+		}
+		this.awaitingRevive = awaitingRevive;
+		this.reviving = reviving;
 	}
 
 	private void levelUpHero(final CSimulation simulation, final CUnit unit, boolean showEffect) {
@@ -492,6 +512,13 @@ public class CAbilityHero extends AbstractCAbility {
 
 		public int getCurrent() {
 			return this.current;
+		}
+
+		private void setReplicaCurrent(final int value) {
+			this.base = value;
+			this.bonus = 0;
+			this.currentBase = value;
+			this.current = value;
 		}
 
 		public String getDisplayText() {

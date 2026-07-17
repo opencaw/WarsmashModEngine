@@ -1,12 +1,9 @@
 package com.etheller.warsmash.viewer5.handlers.w3x.ui.menu;
 
-import java.awt.Desktop;
 import java.io.File;
 import java.io.IOException;
-import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.zip.CRC32C;
 
 import com.badlogic.gdx.utils.IntIntMap;
 import com.badlogic.gdx.utils.viewport.Viewport;
@@ -32,6 +29,7 @@ import com.etheller.warsmash.parsers.w3x.objectdata.Warcraft3MapObjectData;
 import com.etheller.warsmash.parsers.w3x.w3i.War3MapW3i;
 import com.etheller.warsmash.parsers.w3x.w3i.War3MapW3iFlags;
 import com.etheller.warsmash.units.custom.WTS;
+import com.etheller.warsmash.util.Platform;
 import com.etheller.warsmash.util.WarsmashConstants;
 import com.etheller.warsmash.viewer5.Scene;
 import com.etheller.warsmash.viewer5.handlers.w3x.War3MapViewer;
@@ -51,6 +49,7 @@ import net.warsmash.uberserver.ChannelServerMessageType;
 import net.warsmash.uberserver.HostedGameVisibility;
 import net.warsmash.uberserver.LobbyGameSpeed;
 import net.warsmash.uberserver.LobbyPlayerType;
+import net.warsmash.util.WarsmashCRC32C;
 
 public class BattleNetUI {
 	private final GameUI rootFrame;
@@ -255,16 +254,7 @@ public class BattleNetUI {
 		this.tosButton.setOnClick(new Runnable() {
 			@Override
 			public void run() {
-				boolean success = false;
-				if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
-					try {
-						Desktop.getDesktop().browse(new URI("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
-						success = true;
-					}
-					catch (final Exception e) {
-						e.printStackTrace();
-					}
-				}
+				final boolean success = Platform.openUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ");
 				if (!success) {
 					BattleNetUI.this.battleNetLoginPanel.setVisible(false);
 					BattleNetUI.this.battleNetCancelBackdrop.setVisible(false);
@@ -517,7 +507,7 @@ public class BattleNetUI {
 					BattleNetUI.this.customCreatePanelCurrentSelectedMapPath = newSelectedItem;
 
 					try {
-						final War3Map map = War3MapViewer.beginLoadingMap(dataSource, newSelectedItem);
+						final War3Map map = War3MapViewer.beginLoadingMapFromDataSource(dataSource, newSelectedItem);
 
 						final War3MapW3i mapInfo = map.readMapInformation();
 						final WTS wtsFile = Warcraft3MapObjectData.loadWTS(map);
@@ -590,7 +580,7 @@ public class BattleNetUI {
 		}
 
 		this.customCreatePanelCreateButton.setOnClick(new Runnable() {
-			private final CRC32C mapChecksumCalculator = new CRC32C();
+			private final WarsmashCRC32C mapChecksumCalculator = new WarsmashCRC32C();
 
 			@Override
 			public void run() {
@@ -889,7 +879,7 @@ public class BattleNetUI {
 	public void setJoinGamePreviewMap(final File mapLookupFile) {
 		War3Map map;
 		try {
-			map = War3MapViewer.beginLoadingMap(this.dataSource, mapLookupFile.getPath());
+			map = War3MapViewer.beginLoadingMapFromDataSource(this.dataSource, mapLookupFile.getPath());
 
 			final War3MapW3i mapInfo = map.readMapInformation();
 			final WTS wtsFile = Warcraft3MapObjectData.loadWTS(map);

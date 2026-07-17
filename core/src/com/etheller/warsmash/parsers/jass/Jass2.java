@@ -1,7 +1,12 @@
 package com.etheller.warsmash.parsers.jass;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.Reader;
+import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -257,11 +262,12 @@ public class Jass2 {
 	public static final boolean REPORT_SYNTAX_ERRORS = true;
 
 	public static CommonEnvironment loadCommon(final DataSource dataSource, final Viewport uiViewport,
-			final Scene uiScene, final War3MapViewer war3MapViewer, final WarsmashUI meleeUI, final String... files) {
+			final Scene uiScene, final War3MapViewer war3MapViewer, final GameUI gameUI,
+			final WarsmashUI meleeUI, final String... files) {
 
 		final JassProgram jassProgramVisitor = new JassProgram();
 		final CommonEnvironment environment = new CommonEnvironment(jassProgramVisitor, dataSource, uiViewport, uiScene,
-				war3MapViewer, meleeUI, files);
+				war3MapViewer, gameUI, meleeUI, files);
 		for (final String file : files) {
 			String jassFilePath = file;
 			if (!dataSource.has(jassFilePath)) {
@@ -307,13 +313,32 @@ public class Jass2 {
 		return environment;
 	}
 
-	private static void readJassFile(final DataSource dataSource, final JassProgram jassProgramVisitor,
+	static void readJassFile(final DataSource dataSource, final JassProgram jassProgramVisitor,
 			final String jassFilePath) {
 		final String jassFile = jassFilePath;
 		try {
-			try (InputStreamReader reader = new InputStreamReader(dataSource.getResourceAsStream(jassFile))) {
-				final SmashJassParser smashJassParser = new SmashJassParser(reader);
-				smashJassParser.scanAndParse(jassFile, jassProgramVisitor);
+			try (InputStream is = dataSource.getResourceAsStream(jassFile)) {
+				if (is == null) {
+					return;
+				}
+				// Materialize the file into a String before handing it to JFlex.
+				// TeaVM's InputStreamReader/StreamDecoder emulation can return 0
+				// chars on a non-EOF read for ByteArrayInputStream-backed streams,
+				// which JFlex's zzRefill treats as fatal ("Reader returned 0
+				// characters"). Buffering through StringReader sidesteps the
+				// decode chain and is semantically equivalent for UTF-8 JASS
+				// source files. No behavior change on desktop.
+				final ByteArrayOutputStream baos = new ByteArrayOutputStream();
+				final byte[] buf = new byte[8192];
+				int n;
+				while ((n = is.read(buf)) != -1) {
+					baos.write(buf, 0, n);
+				}
+				final String content = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+				try (Reader reader = new StringReader(content)) {
+					final SmashJassParser smashJassParser = new SmashJassParser(reader);
+					smashJassParser.scanAndParse(jassFile, jassProgramVisitor);
+				}
 			}
 		}
 		catch (final Exception e) {
@@ -380,15 +405,8 @@ public class Jass2 {
 		final JUIEnvironment environment = new JUIEnvironment(jassProgramVisitor, dataSource, uiViewport, uiScene,
 				war3MapViewer, rootFrameListener);
 		for (final String jassFile : files) {
-			try {
-				try (InputStreamReader reader = new InputStreamReader(dataSource.getResourceAsStream(jassFile))) {
-					final SmashJassParser smashJassParser = new SmashJassParser(reader);
-					smashJassParser.scanAndParse(jassFile, jassProgramVisitor);
-				}
-			}
-			catch (final Exception e) {
-				e.printStackTrace();
-			}
+			// Same TeaVM-friendly buffered read as readJassFile above.
+			readJassFile(dataSource, jassProgramVisitor, jassFile);
 		}
 		try {
 			jassProgramVisitor.initialize();
@@ -573,9 +591,10 @@ public class Jass2 {
 
 		private CommonEnvironment(final JassProgram jassProgramVisitor, final DataSource dataSource,
 				final Viewport uiViewport, final Scene uiScene, final War3MapViewer war3MapViewer,
+				final GameUI gameUI,
 				final WarsmashUI meleeUI, final String[] originalFiles) {
 			this.jassProgramVisitor = jassProgramVisitor;
-			this.gameUI = war3MapViewer.getGameUI();
+			this.gameUI = gameUI;
 			final Rectangle tempRect = new Rectangle();
 			this.simulation = war3MapViewer.simulation;
 			final GlobalScope globals = jassProgramVisitor.getGlobalScope();
@@ -797,7 +816,7 @@ public class Jass2 {
 						return whichWidget == null ? JassType.STRING.getNullValue()
 								: new StringJassValue(whichWidget.getUnitType().getName());
 					});
-			registerConversionAndStringNatives(jassProgramVisitor, war3MapViewer.getGameUI());
+			registerConversionAndStringNatives(jassProgramVisitor, gameUI);
 			final War3MapConfig mapConfig = war3MapViewer.getMapConfig();
 			registerConfigNatives(jassProgramVisitor, mapConfig, startlocprioType, gametypeType, placementType,
 					gamespeedType, gamedifficultyType, mapdensityType, locationType, playerType, playercolorType,
@@ -1986,6 +2005,9 @@ public class Jass2 {
 					(arguments, globalScope, triggerScope) -> {
 						final Trigger trigger = arguments.get(0).visit(ObjectJassValueVisitor.getInstance());
 						final CTimerJassBase timer = arguments.get(1).visit(ObjectJassValueVisitor.getInstance());
+						if (timer == null) {
+							return eventType.getNullValue();
+						}
 						timer.addEvent(trigger);
 						return new HandleJassValue(eventType, new RemovableTriggerEvent(trigger) {
 							@Override
@@ -2034,17 +2056,24 @@ public class Jass2 {
 			jassProgramVisitor.getJassNativeManager().createNative("DialogSetMessage",
 					(arguments, globalScope, triggerScope) -> {
 						final CScriptDialog dialog = arguments.get(0).visit(ObjectJassValueVisitor.getInstance());
-						final String messageText = arguments.get(1).visit(StringJassValueVisitor.getInstance());
+						String messageText = arguments.get(1).visit(StringJassValueVisitor.getInstance());
+						if ((messageText != null) && (CommonEnvironment.this.gameUI != null)) {
+							messageText = CommonEnvironment.this.gameUI.getTrigStr(messageText);
+						}
 						dialog.setTitle(CommonEnvironment.this.gameUI, messageText);
 						return null;
 					});
 			jassProgramVisitor.getJassNativeManager().createNative("DialogAddButton",
 					(arguments, globalScope, triggerScope) -> {
 						final CScriptDialog dialog = arguments.get(0).visit(ObjectJassValueVisitor.getInstance());
-						final String buttonText = arguments.get(1).visit(StringJassValueVisitor.getInstance());
+						String buttonText = arguments.get(1).visit(StringJassValueVisitor.getInstance());
 						final int hotkeyInt = arguments.get(2).visit(IntegerJassValueVisitor.getInstance());
-						meleeUI.createScriptDialogButton(dialog, buttonText, (char) hotkeyInt);
-						return null;
+						if ((buttonText != null) && (CommonEnvironment.this.gameUI != null)) {
+							buttonText = CommonEnvironment.this.gameUI.getTrigStr(buttonText);
+						}
+						final CScriptDialogButton button = meleeUI.createScriptDialogButton(dialog, buttonText,
+								(char) hotkeyInt);
+						return new HandleJassValue(buttonType, button);
 					});
 			jassProgramVisitor.getJassNativeManager().createNative("DialogDisplay",
 					(arguments, globalScope, triggerScope) -> {
@@ -2444,7 +2473,7 @@ public class Jass2 {
 					(arguments, globalScope, triggerScope) -> {
 						final TextTag textTag = nullable(arguments, 0, ObjectJassValueVisitor.getInstance());
 						String textValue = nullable(arguments, 1, StringJassValueVisitor.getInstance());
-						textValue = war3MapViewer.getGameUI().getTrigStr(textValue);
+						textValue = gameUI.getTrigStr(textValue);
 						final float height = arguments.get(2).visit(RealJassValueVisitor.getInstance()).floatValue();
 						if (textTag != null) {
 							textTag.setText(textValue);
@@ -4070,6 +4099,9 @@ public class Jass2 {
 						final CPlayer whichPlayer = arguments.get(1).visit(ObjectJassValueVisitor.getInstance());
 						final JassGameEventsWar3 whichPlayerEvent = arguments.get(2)
 								.visit(ObjectJassValueVisitor.getInstance());
+						if ((whichPlayer == null) || (whichPlayerEvent == null)) {
+							return eventType.getNullValue();
+						}
 						final TriggerBooleanExpression filter = nullable(arguments, 3,
 								ObjectJassValueVisitor.<TriggerBooleanExpression>getInstance());
 						return new HandleJassValue(eventType,
@@ -4108,8 +4140,14 @@ public class Jass2 {
 									war3MapViewer.solverParams);
 						}
 						catch (final Exception exc) {
-							System.err.println("Preload(\"" + filename + "\") failed!");
-							exc.printStackTrace();
+							// Use System.out (→ console.log) not System.err (→
+							// console.error). Chrome attaches a stack trace to
+							// every console.error call, and TeaVM stack traces are
+							// thousands of frames; with dozens of Preload(...)
+							// calls per session DevTools grinds to a halt. Plain
+							// console.log has no auto-stack overhead.
+							System.out.println("Preload(\"" + filename + "\") failed: "
+									+ exc.getClass().getSimpleName() + ": " + exc.getMessage());
 						}
 					}
 					return null;
@@ -9206,9 +9244,12 @@ public class Jass2 {
 				this.jassProgramVisitor.getGlobals().queueThread(abilitiesThread);
 			}
 			catch (final Exception exc) {
-				new JassException(this.jassProgramVisitor.getGlobals(),
-						"Exception on Line " + this.jassProgramVisitor.getGlobals().getLineNumber(), exc)
-						.printStackTrace();
+				// Non-fatal — abilities_main isn't always present in the
+				// loaded JASS file set; most stock maps work fine without
+				// it. Use System.out (→ console.log) so DevTools doesn't
+				// auto-attach a 1000-frame TeaVM stack trace to the message.
+				System.out.println("abilities_main thread spawn skipped: "
+						+ exc.getClass().getSimpleName() + ": " + exc.getMessage());
 			}
 			try {
 				final JassThread mainThread = this.jassProgramVisitor.getGlobals().createThread("main",
@@ -9617,9 +9658,24 @@ public class Jass2 {
 			final String[] originalFiles, final JassProgram jassProgramVisitor, final String mainFunction) {
 		final Integer prevPtr = jassProgramVisitor.getGlobals().getUserFunctionInstructionPtr(mainFunction);
 		try {
-			try (InputStreamReader reader = new InputStreamReader(dataSource.getResourceAsStream(filename))) {
-				final SmashJassParser smashJassParser = new SmashJassParser(reader);
-				smashJassParser.scanAndParse(filename, jassProgramVisitor);
+			// Same TeaVM-friendly buffered read as Jass2.readJassFile —
+			// InputStreamReader on TeaVM can return 0 chars on a non-EOF
+			// read for ByteArrayInputStream-backed streams, which JFlex
+			// treats as fatal. Materialise the file into a String first.
+			try (InputStream is = dataSource.getResourceAsStream(filename)) {
+				if (is != null) {
+					final ByteArrayOutputStream baos = new ByteArrayOutputStream();
+					final byte[] buf = new byte[8192];
+					int n;
+					while ((n = is.read(buf)) != -1) {
+						baos.write(buf, 0, n);
+					}
+					final String content = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+					try (Reader reader = new StringReader(content)) {
+						final SmashJassParser smashJassParser = new SmashJassParser(reader);
+						smashJassParser.scanAndParse(filename, jassProgramVisitor);
+					}
+				}
 			}
 			jassProgramVisitor.initialize();
 		}
@@ -10509,10 +10565,16 @@ public class Jass2 {
 		jassProgramVisitor.getJassNativeManager().createNative("GetLocalizedString",
 				(arguments, globalScope, triggerScope) -> {
 					final String key = arguments.get(0).visit(StringJassValueVisitor.getInstance());
-					// TODO this might be wrong, or a subset of the needed return values
+					// Map-specific WTS strings (TRIGSTR_NNNN) come from
+					// the loaded war3map.wts; FDF templates handle the rest
+					// (WESTRING_*, etc.). Going through the FDF path for a
+					// TRIGSTR_ key always misses.
+					if (key.startsWith("TRIGSTR_")) {
+						return new StringJassValue(gameUI.getTrigStr(key));
+					}
 					final String decoratedString = gameUI.getTemplates().getDecoratedString(key);
 					if (key.equals(decoratedString)) {
-						System.err.println("GetLocalizedString: NOT FOUND: " + key);
+						System.out.println("GetLocalizedString: NOT FOUND: " + key);
 					}
 					return new StringJassValue(decoratedString);
 				});

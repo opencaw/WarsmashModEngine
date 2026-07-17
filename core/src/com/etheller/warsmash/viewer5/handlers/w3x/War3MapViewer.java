@@ -1,6 +1,5 @@
 package com.etheller.warsmash.viewer5.handlers.w3x;
 
-import java.awt.image.BufferedImage;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
@@ -20,8 +19,6 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.function.Consumer;
-
-import javax.imageio.ImageIO;
 
 import org.apache.commons.compress.utils.IOUtils;
 import org.apache.commons.compress.utils.SeekableInMemoryByteChannel;
@@ -43,8 +40,8 @@ import com.etheller.warsmash.datasources.DataSource;
 import com.etheller.warsmash.datasources.MpqDataSource;
 import com.etheller.warsmash.datasources.SubdirDataSource;
 import com.etheller.warsmash.networking.GameTurnManager;
-import com.etheller.warsmash.parsers.fdf.GameUI;
 import com.etheller.warsmash.parsers.w3x.War3Map;
+import com.etheller.warsmash.parsers.w3x.War3MapData;
 import com.etheller.warsmash.parsers.w3x.doo.War3MapDoo;
 import com.etheller.warsmash.parsers.w3x.objectdata.Warcraft3MapObjectData;
 import com.etheller.warsmash.parsers.w3x.objectdata.Warcraft3MapRuntimeObjectData;
@@ -64,6 +61,8 @@ import com.etheller.warsmash.util.MappedData;
 import com.etheller.warsmash.util.Quadtree;
 import com.etheller.warsmash.util.QuadtreeIntersector;
 import com.etheller.warsmash.util.RenderMathUtils;
+import com.etheller.warsmash.util.ImageUtils;
+import com.etheller.warsmash.util.RgbaImage;
 import com.etheller.warsmash.util.War3ID;
 import com.etheller.warsmash.util.WarsmashConstants;
 import com.etheller.warsmash.util.WorldEditStrings;
@@ -88,7 +87,6 @@ import com.etheller.warsmash.viewer5.handlers.mdx.MdxHandler.ShaderEnvironmentTy
 import com.etheller.warsmash.viewer5.handlers.mdx.MdxModel;
 import com.etheller.warsmash.viewer5.handlers.mdx.MdxNode;
 import com.etheller.warsmash.viewer5.handlers.mdx.SequenceLoopMode;
-import com.etheller.warsmash.viewer5.handlers.tga.TgaFile;
 import com.etheller.warsmash.viewer5.handlers.w3x.AnimationTokens.SecondaryTag;
 import com.etheller.warsmash.viewer5.handlers.w3x.SplatModel.SplatMover;
 import com.etheller.warsmash.viewer5.handlers.w3x.environment.BuildingShadow;
@@ -141,6 +139,7 @@ import com.etheller.warsmash.viewer5.handlers.w3x.simulation.combat.projectile.C
 import com.etheller.warsmash.viewer5.handlers.w3x.simulation.combat.projectile.CCollisionProjectile;
 import com.etheller.warsmash.viewer5.handlers.w3x.simulation.combat.projectile.CJassProjectile;
 import com.etheller.warsmash.viewer5.handlers.w3x.simulation.combat.projectile.CPsuedoProjectile;
+import com.etheller.warsmash.viewer5.handlers.w3x.simulation.combat.projectile.CProjectile;
 import com.etheller.warsmash.viewer5.handlers.w3x.simulation.config.War3MapConfig;
 import com.etheller.warsmash.viewer5.handlers.w3x.simulation.players.CAllianceType;
 import com.etheller.warsmash.viewer5.handlers.w3x.simulation.players.CPlayer;
@@ -206,7 +205,7 @@ public class War3MapViewer extends AbstractMdxModelViewer implements MdxAssetLoa
 	public List<RenderUnit> units = new ArrayList<>();
 	public List<RenderEffect> projectiles = new ArrayList<>();
 	public boolean unitsReady;
-	public War3Map mapMpq;
+	public War3MapData mapMpq;
 
 	private final DataSource gameDataSource;
 
@@ -241,14 +240,16 @@ public class War3MapViewer extends AbstractMdxModelViewer implements MdxAssetLoa
 
 	private final Random seededRandom = new Random(1337L);
 
-	private final Map<String, BufferedImage> filePathToPathingMap = new HashMap<>();
+	private final Map<String, RgbaImage> filePathToPathingMap = new HashMap<>();
 
 	private final List<SelectionCircleSize> selectionCircleSizes = new ArrayList<>();
 
 	private final Map<CUnit, RenderUnit> unitToRenderPeer = new HashMap<>();
 	private final Map<CDestructable, RenderDestructable> destructableToRenderPeer = new HashMap<>();
 	private final Map<CItem, RenderItem> itemToRenderPeer = new HashMap<>();
-	private GameUI gameUI;
+	private final Map<String, UnitSound> authoritativeCombatSounds = new HashMap<>();
+	private AuthoritativeReplicaController authoritativeReplicaController;
+	private AbilityDataUI.SkinResolver abilityDataUiSkinResolver;
 	private Vector3 lightDirection;
 
 	private Quadtree<MdxComplexInstance> walkableObjectsTree;
@@ -515,13 +516,21 @@ public class War3MapViewer extends AbstractMdxModelViewer implements MdxAssetLoa
 		return new War3Map(gameDataSource, mapFilePath);
 	}
 
-	public DataTable loadWorldEditData(final War3Map map) {
+	public static War3Map beginLoadingMapFromDataSource(final DataSource gameDataSource, final String mapFilePath)
+			throws IOException {
+		if ((mapFilePath == null) || !gameDataSource.has(mapFilePath)) {
+			throw new IllegalArgumentException("No such map in data source: " + mapFilePath);
+		}
+		return new War3Map(gameDataSource, mapFilePath);
+	}
+
+	public DataTable loadWorldEditData(final War3MapData map) {
 		final StandardObjectData standardObjectData = new StandardObjectData(map);
 		this.worldEditData = standardObjectData.getWorldEditData();
 		return this.worldEditData;
 	}
 
-	public WTS preloadWTS(final War3Map map) {
+	public WTS preloadWTS(final War3MapData map) {
 		try {
 			this.preloadedWTS = Warcraft3MapObjectData.loadWTS(map);
 			return this.preloadedWTS;
@@ -531,7 +540,7 @@ public class War3MapViewer extends AbstractMdxModelViewer implements MdxAssetLoa
 		}
 	}
 
-	public MapLoader createMapLoader(final War3Map war3Map, final War3MapW3i w3iFile, final int localPlayerIndex)
+	public MapLoader createMapLoader(final War3MapData war3Map, final War3MapW3i w3iFile, final int localPlayerIndex)
 			throws IOException {
 		this.localPlayerIndex = localPlayerIndex;
 		this.mapMpq = war3Map;
@@ -631,11 +640,11 @@ public class War3MapViewer extends AbstractMdxModelViewer implements MdxAssetLoa
 		}
 	}
 
-	protected BufferedImage getDestructablePathingPixelMap(final GameObject row) {
+	protected RgbaImage getDestructablePathingPixelMap(final GameObject row) {
 		return loadPathingTexture(row.getFieldAsString(DESTRUCTABLE_PATHING, 0));
 	}
 
-	protected BufferedImage getDestructablePathingDeathPixelMap(final GameObject row) {
+	protected RgbaImage getDestructablePathingDeathPixelMap(final GameObject row) {
 		return loadPathingTexture(row.getFieldAsString(DESTRUCTABLE_PATHING_DEATH, 0));
 	}
 
@@ -714,8 +723,7 @@ public class War3MapViewer extends AbstractMdxModelViewer implements MdxAssetLoa
 			final GameObject row = modifications.getDoodads().get(doodad.getId());
 			String file = row.readSLKTag("file");//
 			if ("".equals(file)) {
-				final String blaBla = row.readSLKTag("file");
-				System.out.println("bla");
+				file = row.readSLKTag("file");
 			}
 			if (file.toLowerCase().endsWith(".mdl")) {
 				file = file.substring(0, file.length() - 4);
@@ -726,20 +734,16 @@ public class War3MapViewer extends AbstractMdxModelViewer implements MdxAssetLoa
 			final MdxModel model = (MdxModel) load(file, this.mapPathSolver, this.solverParams);
 
 			final String pathingTexture = row.readSLKTag("pathTex");
-			BufferedImage pathingTextureImage;
+			RgbaImage pathingTextureImage;
 			if ((pathingTexture != null) && (pathingTexture.length() > 0) && !"_".equals(pathingTexture)) {
 
 				pathingTextureImage = this.filePathToPathingMap.get(pathingTexture.toLowerCase());
 				if (pathingTextureImage == null) {
-					if (this.mapMpq.has(pathingTexture)) {
-						try {
-							pathingTextureImage = TgaFile.readTGA(pathingTexture,
-									this.mapMpq.getResourceAsStream(pathingTexture));
-							this.filePathToPathingMap.put(pathingTexture.toLowerCase(), pathingTextureImage);
-						}
-						catch (final Exception exc) {
-							exc.printStackTrace();
-						}
+					try {
+						pathingTextureImage = loadPathingTexture(pathingTexture);
+					}
+					catch (final Exception exc) {
+						exc.printStackTrace();
 					}
 				}
 			}
@@ -793,17 +797,23 @@ public class War3MapViewer extends AbstractMdxModelViewer implements MdxAssetLoa
 		RemovablePathingMapInstance destructablePathingDeath = null;
 		final MdxModel model = getDoodadModel(doodadVariation, row);
 
+		// Treat "_" / blank as the Blizzard "no portrait" sentinel (same
+		// convention applied a few lines down for `shadow`). Otherwise the
+		// concatenation producesthe infamous "_.mdx" path and crashes the
+		// whole doodad/destructable load.
 		final String portraitModelPath = row.readSLKTag("portraitmodel");
-		final MdxModel portraitModel = loadModelMdx(portraitModelPath);
+		final MdxModel portraitModel = ((portraitModelPath != null) && (portraitModelPath.length() > 0)
+				&& !"_".equals(portraitModelPath)) ? loadModelMdx(portraitModelPath) : null;
 
 		final float maxPitch = row.readSLKTagFloat("maxPitch");
 		final float maxRoll = row.readSLKTagFloat("maxRoll");
 		final String shadowString = row.readSLKTag("shadow");
-		if ((shadowString != null) && (shadowString.length() > 0) && !"_".equals(shadowString)) {
+		if ((shadowString != null) && (shadowString.length() > 0) && !"_".equals(shadowString)
+				&& !"none".equalsIgnoreCase(shadowString)) {
 			destructableShadow = this.terrain.addShadow(shadowString, location[0], location[1]);
 		}
 
-		final BufferedImage destructablePathingPixelMap = getDestructablePathingPixelMap(row);
+		final RgbaImage destructablePathingPixelMap = getDestructablePathingPixelMap(row);
 		if (destructablePathingPixelMap != null) {
 			destructablePathing = this.terrain.pathingGrid.createRemovablePathingOverlayTexture(location[0],
 					location[1], (int) Math.toDegrees(facingRadians), destructablePathingPixelMap);
@@ -811,7 +821,7 @@ public class War3MapViewer extends AbstractMdxModelViewer implements MdxAssetLoa
 				destructablePathing.add();
 			}
 		}
-		final BufferedImage destructablePathingDeathPixelMap = getDestructablePathingDeathPixelMap(row);
+		final RgbaImage destructablePathingDeathPixelMap = getDestructablePathingDeathPixelMap(row);
 		if (destructablePathingDeathPixelMap != null) {
 			destructablePathingDeath = this.terrain.pathingGrid.createRemovablePathingOverlayTexture(location[0],
 					location[1], (int) Math.toDegrees(facingRadians), destructablePathingDeathPixelMap);
@@ -942,14 +952,16 @@ public class War3MapViewer extends AbstractMdxModelViewer implements MdxAssetLoa
 
 	private void loadUnitsAndItems(final Warcraft3MapRuntimeObjectData modifications, final War3MapW3i mapInformation)
 			throws IOException {
-		final War3Map mpq = this.mapMpq;
+		final War3MapData mpq = this.mapMpq;
 		this.unitsReady = false;
 
 		this.renderUnitTypeData = new RenderUnitTypeData(modifications.getUnits(), mpq, this, this.unitAckSoundsTable,
 				this.terrain.uberSplatTable);
 		this.renderItemTypeData = new RenderItemTypeData(modifications.getItems(), mpq, this, this.miscData);
 
-		if (this.dataSource.has("war3mapUnits.doo") && WarsmashConstants.LOAD_UNITS_FROM_WORLDEDIT_DATA) {
+		final boolean authoritativeEditorPlacements = mpq.isEditorPlacementAuthoritative();
+		if (this.dataSource.has("war3mapUnits.doo")
+				&& (WarsmashConstants.LOAD_UNITS_FROM_WORLDEDIT_DATA || authoritativeEditorPlacements)) {
 			final War3MapUnitsDoo dooFile = mpq.readUnits(mapInformation);
 
 			// Collect the units and items data.
@@ -963,8 +975,23 @@ public class War3MapViewer extends AbstractMdxModelViewer implements MdxAssetLoa
 				final float unitAngle = unit.getAngle();
 				final int editorConfigHitPointPercent = unit.getHitpoints();
 
-				final CWidget widgetCreated = createNewUnit(modifications, unitId, unitX, unitY, playerIndex,
-						customTeamColor, unitAngle);
+				final CWidget widgetCreated;
+				if (authoritativeEditorPlacements) {
+					if (modifications.getUnits().get(unitId) != null) {
+						widgetCreated = this.simulation.createUnit(unitId, playerIndex, unitX, unitY,
+								(float) Math.toDegrees(unitAngle));
+					}
+					else if (modifications.getItems().get(unitId) != null) {
+						widgetCreated = this.simulation.createItem(unitId, unitX, unitY);
+					}
+					else {
+						throw new IOException("Unknown authoritative placement rawcode: " + unitId.asStringValue());
+					}
+				}
+				else {
+					widgetCreated = createNewUnit(modifications, unitId, unitX, unitY, playerIndex, customTeamColor,
+							unitAngle);
+				}
 				if (widgetCreated instanceof CUnit) {
 					final CUnit unitCreated = (CUnit) widgetCreated;
 					if (editorConfigHitPointPercent > 0) {
@@ -973,6 +1000,15 @@ public class War3MapViewer extends AbstractMdxModelViewer implements MdxAssetLoa
 					}
 					if (unit.getGoldAmount() != 0) {
 						unitCreated.setGold(unit.getGoldAmount());
+					}
+					if (unit.getMana() >= 0) {
+						unitCreated.setMana(Math.min(unit.getMana(), unitCreated.getMaximumMana()));
+					}
+					if (unit.getTargetAcquisition() >= 0) {
+						unitCreated.setAcquisitionRange(unit.getTargetAcquisition());
+					}
+					if ((unitCreated.getHeroData() != null) && (unit.getHeroLevel() > 1)) {
+						unitCreated.getHeroData().setHeroLevel(this.simulation, unitCreated, unit.getHeroLevel(), false);
 					}
 				}
 			}
@@ -989,7 +1025,7 @@ public class War3MapViewer extends AbstractMdxModelViewer implements MdxAssetLoa
 			float unitY, final int playerIndex, int customTeamColor, final float unitAngle) {
 		Splat buildingUberSplat = null;
 		SplatMover buildingUberSplatDynamicIngame = null;
-		BufferedImage buildingPathingPixelMap = null;
+		RgbaImage buildingPathingPixelMap = null;
 		BuildingShadow buildingShadowInstance = null;
 
 		// Hardcoded?
@@ -1106,21 +1142,16 @@ public class War3MapViewer extends AbstractMdxModelViewer implements MdxAssetLoa
 	}
 
 	@Override
-	public BufferedImage loadPathingTexture(final String pathingTexture) {
-		BufferedImage buildingPathingPixelMap = null;
+	public RgbaImage loadPathingTexture(final String pathingTexture) {
+		RgbaImage buildingPathingPixelMap = null;
 		if ((pathingTexture != null) && (pathingTexture.length() > 0) && !"_".equals(pathingTexture)) {
 			buildingPathingPixelMap = this.filePathToPathingMap.get(pathingTexture.toLowerCase());
 			if (buildingPathingPixelMap == null) {
 				try {
-					if (pathingTexture.toLowerCase().endsWith(".tga")) {
-						buildingPathingPixelMap = TgaFile.readTGA(pathingTexture,
-								this.mapMpq.getResourceAsStream(pathingTexture));
-					}
-					else {
-						try (InputStream stream = this.mapMpq.getResourceAsStream(pathingTexture)) {
-							buildingPathingPixelMap = ImageIO.read(stream);
-							System.out.println("LOADING BLP PATHING: " + pathingTexture);
-						}
+					final ImageUtils.DecodedImage decodedImage = ImageUtils.getAnyExtensionImageData(this.mapMpq,
+							pathingTexture);
+					if (decodedImage != null) {
+						buildingPathingPixelMap = decodedImage.getImageData();
 					}
 					this.filePathToPathingMap.put(pathingTexture.toLowerCase(), buildingPathingPixelMap);
 				}
@@ -1141,12 +1172,20 @@ public class War3MapViewer extends AbstractMdxModelViewer implements MdxAssetLoa
 		if (this.anyReady) {
 			this.successfulFrames++;
 			final float deltaTime = Gdx.graphics.getDeltaTime();
+			if (this.authoritativeReplicaController != null) {
+				this.authoritativeReplicaController.update(deltaTime);
+			}
 			this.terrain.update(deltaTime);
 
 			super.update();
 
 			final float rawDeltaTime = Gdx.graphics.getRawDeltaTime();
-			this.updateTime += rawDeltaTime;
+			if (this.authoritativeReplicaController == null) {
+				this.updateTime += rawDeltaTime;
+			}
+			else {
+				this.updateTime = 0;
+			}
 
 			final Iterator<TextTag> textTagIterator = this.textTags.iterator();
 			while (textTagIterator.hasNext()) {
@@ -1179,7 +1218,8 @@ public class War3MapViewer extends AbstractMdxModelViewer implements MdxAssetLoa
 				}
 			}
 
-			while (this.updateTime >= WarsmashConstants.SIMULATION_STEP_TIME) {
+			while ((this.authoritativeReplicaController == null)
+					&& (this.updateTime >= WarsmashConstants.SIMULATION_STEP_TIME)) {
 				if (this.gameTurnManager.getLatestCompletedTurn() >= this.simulation.getGameTurnTick()) {
 					this.updateTime -= WarsmashConstants.SIMULATION_STEP_TIME;
 					this.simulation.update();
@@ -1218,49 +1258,81 @@ public class War3MapViewer extends AbstractMdxModelViewer implements MdxAssetLoa
 			final Scene worldScene = this.worldScene;
 
 			startFrame();
+			assertNoGlError("startFrame");
 			worldScene.startFrame();
+			assertNoGlError("worldScene.startFrame");
 			if (DEBUG_DEPTH > 0) {
 				worldScene.renderOpaque(this.dynamicShadowManager, this.webGL);
+				assertNoGlError("worldScene.renderOpaque(shadows)");
 			}
 			if (DEBUG_DEPTH > 1) {
 				this.terrain.renderGround(this.dynamicShadowManager);
+				assertNoGlError("terrain.renderGround");
 			}
 			if (DEBUG_DEPTH > 2) {
 				this.terrain.renderCliffs();
+				assertNoGlError("terrain.renderCliffs");
 			}
 			if (DEBUG_DEPTH > 3) {
 				worldScene.renderOpaque();
+				assertNoGlError("worldScene.renderOpaque");
 			}
 			if (DEBUG_DEPTH > 4) {
 				this.terrain.renderUberSplats(false);
+				assertNoGlError("terrain.renderUberSplats(false)");
 			}
 			if (DEBUG_DEPTH > 5) {
 				this.terrain.renderWater();
+				assertNoGlError("terrain.renderWater");
 			}
 			if (DEBUG_DEPTH > 6) {
 				worldScene.renderTranslucent();
+				assertNoGlError("worldScene.renderTranslucent");
 			}
 			if (DEBUG_DEPTH > 7) {
 				this.terrain.renderUberSplats(true);
+				assertNoGlError("terrain.renderUberSplats(true)");
 			}
 
 			final List<Scene> scenes = this.scenes;
 			for (final Scene scene : scenes) {
 				if (scene != worldScene) {
 					scene.startFrame();
+					assertNoGlError("scene.startFrame");
 					if (DEBUG_DEPTH > 8) {
 						scene.renderOpaque();
+						assertNoGlError("scene.renderOpaque");
 					}
 					if (DEBUG_DEPTH > 9) {
 						scene.renderTranslucent();
+						assertNoGlError("scene.renderTranslucent");
 					}
 				}
 			}
 
-			final int glGetError = Gdx.gl.glGetError();
-			if (glGetError != GL20.GL_NO_ERROR) {
-				throw new IllegalStateException("GL ERROR: " + glGetError);
+			assertNoGlError("end of frame");
+		}
+	}
+
+	/** Platform bootstraps flip this to false on web to keep rendering going
+	 *  after a WebGL2 strictness error. */
+	public static boolean glErrorFatal = true;
+
+	private void assertNoGlError(final String stage) {
+		// glGetError is a sync GPU stall — costly on WebGL. Only call it when
+		// we'd actually act on the result: glErrorFatal=true means we want to
+		// crash on errors, ENABLE_DEBUG means we want to log. Web builds set
+		// glErrorFatal=false to keep rendering past WebGL strictness errors;
+		// in that mode the per-stage check is dead weight.
+		if (!glErrorFatal && !WarsmashConstants.ENABLE_DEBUG) {
+			return;
+		}
+		final int glGetError = Gdx.gl.glGetError();
+		if (glGetError != GL20.GL_NO_ERROR) {
+			if (glErrorFatal) {
+				throw new IllegalStateException("GL ERROR after " + stage + ": " + glGetError);
 			}
+			System.err.println("GL ERROR after " + stage + ": " + glGetError);
 		}
 	}
 
@@ -1736,6 +1808,31 @@ public class War3MapViewer extends AbstractMdxModelViewer implements MdxAssetLoa
 		this.dncTarget.setSequence(0);
 	}
 
+	/**
+	 * Custom WeWar maps do not execute the legacy map bootstrap that normally
+	 * calls SetDayNightModels. Resolve the same tileset-specific models from
+	 * WorldEditData so terrain and units still receive their global light.
+	 */
+	public void ensureDefaultDayNightModels(final char tileset) {
+		if ((this.dncTerrain != null) && (this.dncUnit != null)) {
+			return;
+		}
+		final Element terrainLights = this.worldEditData == null ? null : this.worldEditData.get("TerrainLights");
+		final Element unitLights = this.worldEditData == null ? null : this.worldEditData.get("UnitLights");
+		String terrainModel = terrainLights == null ? "" : terrainLights.getField(Character.toString(tileset));
+		String unitModel = unitLights == null ? "" : unitLights.getField(Character.toString(tileset));
+		if ((terrainModel == null) || terrainModel.isEmpty()) {
+			terrainModel = terrainLights == null ? "" : terrainLights.getField("L");
+		}
+		if ((unitModel == null) || unitModel.isEmpty()) {
+			unitModel = unitLights == null ? "" : unitLights.getField("L");
+		}
+		if ((terrainModel == null) || terrainModel.isEmpty() || (unitModel == null) || unitModel.isEmpty()) {
+			throw new IllegalStateException("Missing default day/night models for tileset " + tileset);
+		}
+		setDayNightModels(terrainModel, unitModel);
+	}
+
 	public static String mdx(String mdxPath) {
 		if (mdxPath.toLowerCase().endsWith(".mdl")) {
 			mdxPath = mdxPath.substring(0, mdxPath.length() - 4);
@@ -1782,17 +1879,20 @@ public class War3MapViewer extends AbstractMdxModelViewer implements MdxAssetLoa
 		return this.worldEditStrings;
 	}
 
-	public void setGameUI(final GameUI gameUI) {
-		this.gameUI = gameUI;
-		this.abilityDataUI = new AbilityDataUI(this.allObjectData, gameUI, this);
-	}
-
-	public GameUI getGameUI() {
-		return this.gameUI;
+	public void setAbilityDataUiSkinResolver(final AbilityDataUI.SkinResolver abilityDataUiSkinResolver) {
+		this.abilityDataUiSkinResolver = abilityDataUiSkinResolver;
+		this.abilityDataUI = new AbilityDataUI(this.allObjectData, abilityDataUiSkinResolver, this);
 	}
 
 	public AbilityDataUI getAbilityDataUI() {
 		return this.abilityDataUI;
+	}
+
+	private String getSkinField(final String fieldName) {
+		if (this.abilityDataUiSkinResolver == null) {
+			return null;
+		}
+		return this.abilityDataUiSkinResolver.getSkinField(fieldName);
 	}
 
 	public KeyedSounds getUiSounds() {
@@ -1817,8 +1917,148 @@ public class War3MapViewer extends AbstractMdxModelViewer implements MdxAssetLoa
 		return this.localPlayerIndex;
 	}
 
+	public AuthoritativeReplicaController enableAuthoritativeReplicaMode() {
+		if (this.authoritativeReplicaController == null) {
+			this.authoritativeReplicaController = new AuthoritativeReplicaController(this);
+		}
+		return this.authoritativeReplicaController;
+	}
+
+	public AuthoritativeReplicaController getAuthoritativeReplicaController() {
+		return this.authoritativeReplicaController;
+	}
+
 	public RenderUnit getRenderPeer(final CUnit unit) {
 		return this.unitToRenderPeer.get(unit);
+	}
+
+	/** Creates a visual-only projectile advanced by the replica controller. */
+	public CProjectile spawnAuthoritativeProjectile(final CUnit source, final AbilityTarget target,
+			final War3ID alias, String modelPath, final float x, final float y, final float z, final float speed,
+			final float arc, final boolean homing) {
+		if ((modelPath == null || modelPath.isEmpty()) && alias != null && this.abilityDataUI != null) {
+			final AbilityUI abilityUI = this.abilityDataUI.getUI(alias);
+			if (abilityUI != null) {
+				final EffectAttachmentUIMissile missile = abilityUI.getMissileArt(0);
+				if (missile != null) modelPath = missile.getModelPath();
+			}
+		}
+		if (modelPath == null || modelPath.isEmpty()) return null;
+		final CProjectile projectile = new CProjectile(x, y, Math.max(1, speed), target, homing, source) {
+			@Override
+			protected void onHitTarget(final CSimulation game) {
+				// Visual replica only. Damage was already resolved by the authority.
+			}
+		};
+		final MdxModel model = loadModelMdx(modelPath);
+		if (model == null) return null;
+		final MdxComplexInstance instance = (MdxComplexInstance) model.addInstance();
+		final RenderUnit renderSource = getRenderPeer(source);
+		if (renderSource != null) instance.setTeamColor(renderSource.playerIndex);
+		instance.setScene(this.worldScene);
+		SequenceUtils.randomBirthSequence(instance);
+		instance.setLocation(x, y, z);
+		this.projectiles.add(new RenderProjectile(projectile, instance, z, arc, this));
+		return projectile;
+	}
+
+	public void spawnAuthoritativeEffect(final CUnit source, final War3ID alias, final float x, final float y,
+			final String detail) {
+		final String directArt = detailValue(detail, "art");
+		final String directPath = detailValue(detail, "path");
+		final String modelPath = directPath == null || directPath.isEmpty() ? directArt : directPath;
+		if (modelPath != null && !modelPath.isEmpty()) {
+			final RenderSpellEffect effect = source == null
+					? addSpecialEffect(modelPath, x, y, 0)
+					: addSpecialEffectTarget(modelPath, source, "origin");
+			if (effect != null) effect.setKillWhenDone(true);
+			return;
+		}
+		if (alias == null || this.abilityDataUI == null) return;
+		CEffectType effectType = CEffectType.EFFECT;
+		final String effectName = detailValue(detail, "effect");
+		if (effectName != null) {
+			try {
+				effectType = CEffectType.valueOf(effectName);
+			}
+			catch (final IllegalArgumentException ignored) {
+			}
+		}
+		if (source != null) {
+			final List<RenderSpellEffect> effects = spawnSpellEffectOnUnitEx(source, alias, effectType);
+			if (effects != null) for (final RenderSpellEffect effect : effects) effect.setKillWhenDone(true);
+		}
+		else {
+			final RenderSpellEffect effect = spawnSpellEffectEx(x, y, 0, alias, effectType, 0);
+			if (effect != null) effect.setKillWhenDone(true);
+		}
+	}
+
+	public void playAuthoritativeSound(final CUnit source, final War3ID alias, final String detail) {
+		final RenderUnit render = source == null ? null : getRenderPeer(source);
+		if (detail != null && detail.startsWith("damage;") && source != null && render != null) {
+			final String weapon = detailValue(detail, "weapon");
+			final String armor = detailValue(detail, "armor");
+			if (weapon != null && armor != null) {
+				final String key = weapon + armor;
+				UnitSound sound = this.authoritativeCombatSounds.get(key);
+				if (sound == null) {
+					sound = UnitSound.create(this.dataSource, this.unitCombatSoundsTable, weapon, armor);
+					this.authoritativeCombatSounds.put(key, sound);
+				}
+				sound.play(this.worldScene.audioContext, render.getX(), render.getY(), render.getZ());
+			}
+			return;
+		}
+		if (render == null) return;
+		if (detail != null && detail.startsWith("unit-ready")) {
+			render.soundset.ready.playUnitResponse(this.worldScene.audioContext, render);
+			return;
+		}
+		if (detail != null && detail.startsWith("item-get")) {
+			this.uiSounds.getSound("ItemGet").play(this.worldScene.audioContext, render.getX(), render.getY(), render.getZ());
+			return;
+		}
+		if (detail != null && detail.startsWith("item-drop")) {
+			this.uiSounds.getSound("ItemDrop").play(this.worldScene.audioContext, render.getX(), render.getY(), render.getZ());
+			return;
+		}
+		if (alias != null && detail != null && detail.startsWith("ability")) {
+			final AbilityUI ability = this.abilityDataUI.getUI(alias);
+			if (ability != null && ability.getEffectSound() != null) {
+				this.uiSounds.getSound(ability.getEffectSound()).play(this.worldScene.audioContext,
+						render.getX(), render.getY(), render.getZ());
+			}
+		}
+	}
+
+	public void spawnAuthoritativeTextTag(final CUnit unit, final float x, final float y, final float z,
+			final String detail) {
+		String message = detailValue(detail, "text");
+		if (message == null) message = "";
+		TextTagConfig config = null;
+		final String configName = detailValue(detail, "config");
+		if (configName != null) {
+			try {
+				config = getTextTagConfig(TextTagConfigType.valueOf(configName).getKey());
+			}
+			catch (final IllegalArgumentException ignored) {
+			}
+		}
+		if (config == null) config = getTextTagConfig(TextTagConfigType.CRITICAL_STRIKE.getKey());
+		final RenderUnit render = unit == null ? null : getRenderPeer(unit);
+		final Vector3 position = render == null ? new Vector3(x, y, z) : new Vector3(render.location);
+		this.textTags.add(new TextTag(position, new Vector2(0, 60f), message, config.getColor(),
+				config.getLifetime(), config.getFadeStart(), config.getHeight(), BUILTIN_TEXT_TAG_REPORTED_HANDLE_ID));
+	}
+
+	private static String detailValue(final String detail, final String key) {
+		if (detail == null) return null;
+		for (final String part : detail.split(";")) {
+			final int equals = part.indexOf('=');
+			if (equals > 0 && key.equals(part.substring(0, equals))) return part.substring(equals + 1);
+		}
+		return null;
 	}
 
 	public RenderDestructable getRenderPeer(final CDestructable dest) {
@@ -2306,7 +2546,7 @@ public class War3MapViewer extends AbstractMdxModelViewer implements MdxAssetLoa
 
 		private War3MapWpm terrainPathing;
 
-		private MapLoader(final War3Map war3Map, final War3MapW3i w3iFile, final int localPlayerIndex) {
+		private MapLoader(final War3MapData war3Map, final War3MapW3i w3iFile, final int localPlayerIndex) {
 			final PathSolver wc3PathSolver = War3MapViewer.this.wc3PathSolver;
 
 			this.loadMapTasks.add(() -> {
@@ -2773,8 +3013,12 @@ public class War3MapViewer extends AbstractMdxModelViewer implements MdxAssetLoa
 							@Override
 							public void spawnUnitConstructionSound(final CUnit constructingUnit,
 									final CUnit constructedStructure) {
+								final String constructingBuildingKey = War3MapViewer.this.getSkinField("ConstructingBuilding");
+								if (constructingBuildingKey == null) {
+									return;
+								}
 								final UnitSound constructingBuilding = War3MapViewer.this.uiSounds
-										.getSound(War3MapViewer.this.gameUI.getSkinField("ConstructingBuilding"));
+										.getSound(constructingBuildingKey);
 								if (constructingBuilding != null) {
 									constructingBuilding.playUnitResponse(War3MapViewer.this.worldScene.audioContext,
 											War3MapViewer.this.unitToRenderPeer.get(constructedStructure));
@@ -2853,26 +3097,30 @@ public class War3MapViewer extends AbstractMdxModelViewer implements MdxAssetLoa
 							}
 
 							@Override
-							public BufferedImage getBuildingPathingPixelMap(final War3ID rawcode) {
+							public RgbaImage getBuildingPathingPixelMap(final War3ID rawcode) {
 								return War3MapViewer.this.renderUnitTypeData.get(rawcode).getBuildingPathingPixelMap();
 							}
 
 							@Override
-							public BufferedImage getDestructablePathingDeathPixelMap(final War3ID rawcode) {
+							public RgbaImage getDestructablePathingDeathPixelMap(final War3ID rawcode) {
 								return War3MapViewer.this.getDestructablePathingDeathPixelMap(
 										War3MapViewer.this.allObjectData.getDestructibles().get(rawcode));
 							}
 
 							@Override
-							public BufferedImage getDestructablePathingPixelMap(final War3ID rawcode) {
+							public RgbaImage getDestructablePathingPixelMap(final War3ID rawcode) {
 								return War3MapViewer.this.getDestructablePathingPixelMap(
 										War3MapViewer.this.allObjectData.getDestructibles().get(rawcode));
 							}
 
 							@Override
 							public void spawnUnitConstructionFinishSound(final CUnit constructedStructure) {
+								final String jobDoneSoundKey = War3MapViewer.this.getSkinField("JobDoneSound");
+								if (jobDoneSoundKey == null) {
+									return;
+								}
 								final UnitSound constructingBuilding = War3MapViewer.this.uiSounds
-										.getSound(War3MapViewer.this.gameUI.getSkinField("JobDoneSound"));
+										.getSound(jobDoneSoundKey);
 								final RenderUnit renderUnit = War3MapViewer.this.unitToRenderPeer
 										.get(constructedStructure);
 								if ((constructingBuilding != null) && (renderUnit.getSimulationUnit()
@@ -2885,8 +3133,12 @@ public class War3MapViewer extends AbstractMdxModelViewer implements MdxAssetLoa
 
 							@Override
 							public void spawnUnitUpgradeFinishSound(final CUnit constructedStructure) {
+								final String upgradeCompleteKey = War3MapViewer.this.getSkinField("UpgradeComplete");
+								if (upgradeCompleteKey == null) {
+									return;
+								}
 								final UnitSound constructingBuilding = War3MapViewer.this.uiSounds
-										.getSound(War3MapViewer.this.gameUI.getSkinField("UpgradeComplete"));
+										.getSound(upgradeCompleteKey);
 								final RenderUnit renderUnit = War3MapViewer.this.unitToRenderPeer
 										.get(constructedStructure);
 								if ((constructingBuilding != null) && (renderUnit.getSimulationUnit()

@@ -664,6 +664,9 @@ public class CommandCardPopulatingAbilityVisitor implements CAbilityVisitor<Void
 	@Override
 	public Void accept(final CAbilityHero ability) {
 		if ((this.menuBaseOrderId == OrderIds.skillmenu) && ability.isIconShowing()) {
+			if (ability.getSkillPoints() <= 0) {
+				return null;
+			}
 			for (final War3ID unitType : ability.getSkillsAvailable()) {
 				final AbilityUI abilityUI = this.abilityDataUI.getUI(unitType);
 				if (abilityUI != null) {
@@ -681,8 +684,10 @@ public class CommandCardPopulatingAbilityVisitor implements CAbilityVisitor<Void
 			}
 			if (this.menuBaseOrderId == 0) {
 				final int skillPoints = ability.getSkillPoints();
-				addCommandButton(ability, this.abilityDataUI.getSelectSkillUI(), ability.getHandleId(),
-						OrderIds.skillmenu, 0, false, true, 0, 0, 0, 0, skillPoints != 0 ? skillPoints : -1);
+				if (skillPoints > 0) {
+					addCommandButton(ability, this.abilityDataUI.getSelectSkillUI(), ability.getHandleId(),
+							OrderIds.skillmenu, 0, false, true, 0, 0, 0, 0, skillPoints);
+				}
 			}
 		}
 		return null;

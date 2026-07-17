@@ -1,6 +1,8 @@
 package com.etheller.interpreter.ast.function;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 import com.etheller.interpreter.ast.debug.JassException;
 import com.etheller.interpreter.ast.scope.GlobalScope;
@@ -10,6 +12,13 @@ import com.etheller.interpreter.ast.value.JassValue;
 import com.etheller.interpreter.ast.value.visitor.JassTypeGettingValueVisitor;
 
 public class NativeJassFunction {
+	// Each unimplemented native is warned about exactly once per process. Without
+	// this, JASS code that calls e.g. CachePlayerHeroData per player (or per tick)
+	// floods the console; on the TeaVM/web build System.err routes to
+	// console.error which Chrome decorates with a stack trace, and DevTools
+	// freezes formatting them.
+	private static final Set<String> WARNED_MISSING_NATIVES = new HashSet<>();
+
 	private final List<JassParameter> parameters;
 	private final JassType returnType;
 	private final String name;
@@ -66,16 +75,39 @@ public class NativeJassFunction {
 		if (!checkNativeExists()) {
 			return this.returnType.getNullValue();
 		}
-		return this.implementation.call(arguments, globalScope, triggerScope);
+		// JASS lets unset locals/globals reach native callsites as Java null
+		// (see e.g. {@code TriggerRegisterTimerExpireEventBJ} firing before
+		// the timer is created). Real WC3 tolerates that — the native sees a
+		// type-correct null handle. Replace any Java-null arg with its
+		// parameter type's null value so each native impl can handle the
+		// missing input however it needs (return null event, no-op, etc.)
+		// instead of crashing on an unguarded {@code arg.visit(...)}.
+		for (int i = 0; i < arguments.size(); i++) {
+			if (arguments.get(i) == null) {
+				arguments.set(i, this.parameters.get(i).getType().getNullValue());
+			}
+		}
+		try {
+			return this.implementation.call(arguments, globalScope, triggerScope);
+		}
+		catch (final JassException e) {
+			throw e;
+		}
+		catch (final Throwable e) {
+			final Exception cause = (e instanceof Exception) ? (Exception) e : new RuntimeException(e);
+			throw new JassException(globalScope,
+					"Native '" + this.name + "' crashed: " + e.getClass().getSimpleName() + ": " + e.getMessage(),
+					cause);
+		}
 	}
 
 	private boolean checkNativeExists() {
 		if (this.implementation == null) {
-			System.err.println(
-					"Call to native function that was declared but had no native implementation: " + this.name);
+			if (WARNED_MISSING_NATIVES.add(this.name)) {
+				System.out.println(
+						"Call to native function that was declared but had no native implementation: " + this.name);
+			}
 			return false;
-//			throw new UnsupportedOperationException(
-//					"Call to native function that was declared but had no native implementation: " + this.name);
 		}
 		return true;
 	}

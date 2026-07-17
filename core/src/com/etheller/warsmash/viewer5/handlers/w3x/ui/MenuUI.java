@@ -3,14 +3,12 @@ package com.etheller.warsmash.viewer5.handlers.w3x.ui;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.InetAddress;
-import java.net.UnknownHostException;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.channels.SeekableByteChannel;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.zip.CRC32C;
 
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.Input;
@@ -26,14 +24,14 @@ import com.badlogic.gdx.utils.Timer.Task;
 import com.badlogic.gdx.utils.viewport.ExtendViewport;
 import com.badlogic.gdx.utils.viewport.Viewport;
 import com.etheller.warsmash.SingleModelScreen;
-import com.etheller.warsmash.WarsmashGdxMapScreen;
+import com.etheller.warsmash.MapScreenFactory;
 import com.etheller.warsmash.WarsmashGdxMenuScreen;
 import com.etheller.warsmash.WarsmashGdxMultiScreenGame;
 import com.etheller.warsmash.datasources.DataSource;
+import com.etheller.warsmash.datasources.MapBytesEnsurer;
 import com.etheller.warsmash.networking.GameTurnManager;
-import com.etheller.warsmash.networking.WarsmashClient;
-import com.etheller.warsmash.networking.WarsmashClientSendingOrderListener;
-import com.etheller.warsmash.networking.WarsmashClientWriter;
+import com.etheller.warsmash.networking.NetworkGameClientHandle;
+import com.etheller.warsmash.networking.NetworkPlatform;
 import com.etheller.warsmash.parsers.fdf.GameSkin;
 import com.etheller.warsmash.parsers.fdf.GameUI;
 import com.etheller.warsmash.parsers.fdf.datamodel.AnchorDefinition;
@@ -52,6 +50,8 @@ import com.etheller.warsmash.parsers.fdf.frames.UIFrame;
 import com.etheller.warsmash.parsers.jass.Jass2;
 import com.etheller.warsmash.parsers.jass.Jass2.RootFrameListener;
 import com.etheller.warsmash.parsers.w3x.War3Map;
+import com.etheller.warsmash.parsers.w3x.War3MapData;
+import com.etheller.warsmash.parsers.wewar.WeWarMapData;
 import com.etheller.warsmash.parsers.w3x.objectdata.Warcraft3MapObjectData;
 import com.etheller.warsmash.parsers.w3x.w3i.War3MapW3i;
 import com.etheller.warsmash.parsers.w3x.w3i.War3MapW3iFlags;
@@ -99,6 +99,7 @@ import com.etheller.warsmash.viewer5.handlers.w3x.ui.menu.CampaignMission;
 import com.etheller.warsmash.viewer5.handlers.w3x.ui.sound.KeyedSounds;
 
 import net.warsmash.map.NetMapDownloader;
+import net.warsmash.util.WarsmashCRC32C;
 import net.warsmash.uberserver.AccountCreationFailureReason;
 import net.warsmash.uberserver.ChannelServerMessageType;
 import net.warsmash.uberserver.GameCreationFailureReason;
@@ -155,6 +156,13 @@ public class MenuUI {
 	private final boolean quitting = false;
 
 	private MenuState menuState;
+	/** Tracks whether the GOING_TO_MAIN_MENU branch has fired before, so we
+	 *  don't redundantly restart "MainMenu Birth" on the very first transition
+	 *  out of boot — main() already started Birth playing at construction time.
+	 *  Subsequent transitions (e.g. returning from Battle.net, which sets a
+	 *  generic "Birth" before flipping state) still need the restart to swap
+	 *  to the main-menu-specific Birth animation. */
+	private boolean mainMenuBirthInitiated;
 
 	private UIFrame singlePlayerMenu;
 	private UIFrame singlePlayerMainPanel;
@@ -491,12 +499,13 @@ public class MenuUI {
 								final String mapFileLookupName = mapDownloadDir + File.separator + mapNameOnly;
 								File mapLookupFile = new File(mapFileLookupName);
 								boolean hasMap = false;
-								final CRC32C checksumCalculator = new CRC32C();
+								final WarsmashCRC32C checksumCalculator = new WarsmashCRC32C();
 								War3Map map = null;
 								int tildeIndex = 1;
 								while (mapLookupFile.exists()) {
 									try {
-										map = War3MapViewer.beginLoadingMap(dataSource, mapLookupFile.getPath());
+										map = War3MapViewer.beginLoadingMapFromDataSource(dataSource,
+												mapLookupFile.getPath());
 										final long localHDDMapChecksum = map.computeChecksum(checksumCalculator);
 										if (localHDDMapChecksum == mapChecksum) {
 											hasMap = true;
@@ -1121,33 +1130,52 @@ public class MenuUI {
 				0);
 		final MapListContainer mapListContainer = new MapListContainer(this.rootFrame, this.uiViewport,
 				"MapListContainer", this.dataSource, profileListText.getFrameFont());
+		// State shared between the outer listener and the inner Runnable
+		// (invoked post-async by MapBytesEnsurer). Using 1-element arrays as
+		// captured locals rather than anon-class fields keeps the inner
+		// Runnable from having to reach through a nested outer-this synthetic
+		// accessor, which some compilers (and TeaVM) handle less predictably
+		// in anon-inside-anon shapes than single-level capture.
+		final War3Map[] lastMapListMap = { null };
+		final String[] prevSelectedItem = { "" };
 		mapListContainer.addSelectionListener(new ListBoxSelelectionListener() {
-			War3Map lastMapListMap;
-			String prevSelectedItem = "";
-
 			@Override
 			public void onSelectionChanged(final int newSelectedIndex, final String newSelectedItem) {
-				if (newSelectedItem != null) {
-					if (newSelectedItem.compareTo(this.prevSelectedItem) == 0) {
-						return;
-					}
-					this.prevSelectedItem = newSelectedItem;
+				if (newSelectedItem == null) {
+					return;
+				}
+				if (newSelectedItem.compareTo(prevSelectedItem[0]) == 0) {
+					return;
+				}
+				prevSelectedItem[0] = newSelectedItem;
 
-					try {
-						final War3Map map = War3MapViewer.beginLoadingMap(MenuUI.this.dataSource, newSelectedItem);
-						if (this.lastMapListMap != null) {
+				// On web, the map's MPQ bytes live in OPFS and haven't been
+				// materialized into the in-memory DataSource yet. Route through
+				// MapBytesEnsurer so the backend can async-fetch them before the
+				// strictly-synchronous War3Map constructor runs. Desktop installs
+				// a pass-through that fires onReady immediately, so this is a
+				// no-op refactor there.
+				MapBytesEnsurer.get().ensure(MenuUI.this.dataSource, newSelectedItem, new Runnable() {
+					@Override
+					public void run() {
+					War3MapConfig fallbackConfig = null;
+				try {
+						final War3Map map = War3MapViewer.beginLoadingMapFromDataSource(MenuUI.this.dataSource,
+								newSelectedItem);
+						if (lastMapListMap[0] != null) {
 							try {
-								this.lastMapListMap.close();
+								lastMapListMap[0].close();
 							}
 							catch (final IOException e) {
 								e.printStackTrace();
 							}
-							this.lastMapListMap = map;
+							lastMapListMap[0] = map;
 						}
 						final War3MapW3i mapInfo = map.readMapInformation();
 						final WTS wtsFile = Warcraft3MapObjectData.loadWTS(map);
 						MenuUI.this.rootFrame.setMapStrings(wtsFile);
 						final War3MapConfig war3MapConfig = new War3MapConfig(WarsmashConstants.MAX_PLAYERS);
+						fallbackConfig = war3MapConfig;
 						for (int i = 0; (i < WarsmashConstants.MAX_PLAYERS) && (i < mapInfo.getPlayers().size()); i++) {
 							final CBasePlayer player = war3MapConfig.getPlayer(i);
 							player.setName(MenuUI.this.rootFrame.getTrigStr(mapInfo.getPlayers().get(i).getName()));
@@ -1156,6 +1184,7 @@ public class MenuUI {
 						war3MapConfig.setMapDescription("NOTEXTERN: default description string");
 						Jass2.loadConfig(map, MenuUI.this.uiViewport, MenuUI.this.uiScene, MenuUI.this.rootFrame,
 								war3MapConfig, WarsmashConstants.JASS_FILE_LIST).config();
+						final int realPlayerCount = mapInfo.getPlayers().size();
 						boolean foundFirstHuman = false;
 						boolean foundFirstComp = false;
 						for (int i = 0; i < WarsmashConstants.MAX_PLAYERS; i++) {
@@ -1165,6 +1194,18 @@ public class MenuUI {
 									player.setSlotState(CPlayerSlotState.PLAYING);
 									player.setName(MenuUI.this.profileManager.getCurrentProfile());
 									foundFirstHuman = true;
+								}
+								else if (i < realPlayerCount) {
+									// Default subsequent USER slots that map to a real
+									// start location to AI. Otherwise a melee map with
+									// the lobby left at defaults has no opponents and
+									// Blizzard.j's MeleeCheckForVictoriesAndDefeats fires
+									// Victory at t=0. The lobby UI still lets the user
+									// override any slot (Open / Closed / Computer
+									// difficulty) before Play Game.
+									player.setController(CMapControl.COMPUTER);
+									player.setSlotState(CPlayerSlotState.PLAYING);
+									player.setAIDifficulty(AIDifficulty.NORMAL);
 								}
 							}
 							else if (player.getController() == CMapControl.COMPUTER) {
@@ -1183,10 +1224,24 @@ public class MenuUI {
 										MenuUI.this.rootFrame, MenuUI.this.uiViewport));
 						MenuUI.this.currentMapConfig = war3MapConfig;
 					}
-					catch (final IOException e) {
-						e.printStackTrace();
+					catch (final IOException | RuntimeException e) {
+						// Map's JASS may be missing/broken (e.g. no `config`
+						// function), or its W3I/WTS may not parse. Skip the
+						// per-map preview population rather than kill the
+						// menu render frame; user can pick another map.
+						System.out.println("[mapList] preview failed for "
+								+ newSelectedItem + ": "
+								+ e.getClass().getSimpleName() + ": " + e.getMessage());
+						// Still install a non-null currentMapConfig so the
+						// Play Game button has something to read. Without
+						// this, clicking Play on a map that failed to preview
+						// would NPE on currentMapConfig.getPlayer(...).
+						if (fallbackConfig != null) {
+							MenuUI.this.currentMapConfig = fallbackConfig;
+						}
 					}
-				}
+					}
+				});
 			}
 		});
 		playGameButton.setOnClick(new Runnable() {
@@ -1644,18 +1699,20 @@ public class MenuUI {
 		this.loadingFrame.setVisible(true);
 		this.loadingBar.setVisible(true);
 		this.loadingCustomPanel.setVisible(true);
-		final DataSource codebase = WarsmashGdxMapScreen.parseDataSources(this.warsmashIni);
+		final DataSource codebase = this.dataSource;
 		final GameTurnManager turnManager;
 		turnManager = GameTurnManager.PAUSED;
 		final War3MapViewer viewer = new War3MapViewer(codebase, this.screenManager, this.currentMapConfig,
 				turnManager);
 
-		if (WarsmashGdxMapScreen.ENABLE_AUDIO) {
+		// (was WarsmashGdxMapScreen.ENABLE_AUDIO — inlined to avoid dragging
+		// WarsmashGdxMapScreen into the TeaVM web reachable graph)
+		if (true) {
 			viewer.worldScene.enableAudio();
 			viewer.enableAudio();
 		}
 		try {
-			final War3Map map = War3MapViewer.beginLoadingMap(codebase, mapFilename);
+			final War3MapData map = openRuntimeMap(codebase, mapFilename);
 			final War3MapW3i mapInfo = map.readMapInformation();
 			final DataTable worldEditData = viewer.loadWorldEditData(map);
 			final WTS wts = viewer.preloadWTS(map);
@@ -1757,7 +1814,7 @@ public class MenuUI {
 	}
 
 	private void loadAndCacheMapConfigs(final String mapFilename) throws IOException {
-		final War3Map map = War3MapViewer.beginLoadingMap(MenuUI.this.dataSource, mapFilename);
+		final War3MapData map = openRuntimeMap(MenuUI.this.dataSource, mapFilename);
 		final War3MapW3i mapInfo = map.readMapInformation();
 		final WTS wtsFile = Warcraft3MapObjectData.loadWTS(map);
 		MenuUI.this.rootFrame.setMapStrings(wtsFile);
@@ -1769,6 +1826,23 @@ public class MenuUI {
 		Jass2.loadConfig(map, MenuUI.this.uiViewport, MenuUI.this.uiScene, MenuUI.this.rootFrame, war3MapConfig,
 				WarsmashConstants.JASS_FILE_LIST).config();
 		MenuUI.this.currentMapConfig = war3MapConfig;
+	}
+
+	private static War3MapData openRuntimeMap(final DataSource dataSource, final String mapFilename)
+			throws IOException {
+		final String lower = mapFilename.toLowerCase(java.util.Locale.ROOT);
+		if (lower.endsWith(".wewar.json") || lower.endsWith(".wewar-map")) {
+			final ByteBuffer source = dataSource.read(mapFilename);
+			if (source == null) {
+				throw new IOException("Missing WeWar map: " + mapFilename);
+			}
+			final ByteBuffer bytes = source.duplicate();
+			bytes.position(0);
+			final byte[] jsonBytes = new byte[bytes.remaining()];
+			bytes.get(jsonBytes);
+			return WeWarMapData.fromJson(dataSource, new String(jsonBytes, StandardCharsets.UTF_8));
+		}
+		return War3MapViewer.beginLoadingMapFromDataSource(dataSource, mapFilename);
 	}
 
 	private void setCurrentProfile(final String selectedProfileName) {
@@ -1864,37 +1938,34 @@ public class MenuUI {
 						if (this.loadingMap.activeMapLoader != null) {
 							if (this.loadingMap.activeMapLoader.process()) {
 								CPlayerUnitOrderListener uiOrderListener;
-								final WarsmashClient warsmashClient;
+								// The WarsmashClient / InetAddress machinery is desktop-only —
+								// routed through NetworkPlatform so the web reachability graph
+								// never touches java.net.*. NetworkPlatform.startNetworkGameClient
+								// returns a handle on desktop that wraps a live WarsmashClient;
+								// on web it throws (never called, because beginGameInformation is
+								// never populated in the web boot path).
+								final NetworkGameClientHandle networkClient;
 								if (this.beginGameInformation.hostInetAddress != null) {
-
 									try {
-										final InetAddress byAddress = InetAddress
-												.getByAddress(this.beginGameInformation.hostInetAddress);
-										System.err.println("Connecting to address: " + byAddress);
-										warsmashClient = new WarsmashClient(byAddress,
+										networkClient = NetworkPlatform.startNetworkGameClient(
+												this.beginGameInformation.hostInetAddress,
 												this.beginGameInformation.hostUdpPort, this.loadingMap.viewer,
 												this.beginGameInformation.sessionToken,
 												this.beginGameInformation.serverSlotToMapSlot);
 									}
-									catch (final UnknownHostException e) {
-										throw new RuntimeException(e);
-									}
 									catch (final IOException e) {
 										throw new RuntimeException(e);
 									}
-									final WarsmashClientWriter warsmashClientWriter = warsmashClient.getWriter();
-									warsmashClientWriter.joinGame();
-									warsmashClientWriter.send();
-									uiOrderListener = new WarsmashClientSendingOrderListener(warsmashClientWriter);
+									uiOrderListener = networkClient.getOrderListener();
 								}
 								else {
+									networkClient = null;
 									final War3MapViewer mapViewer = this.loadingMap.viewer;
 									final CPlayerUnitOrderExecutor executor = new CPlayerUnitOrderExecutor(
 											this.loadingMap.viewer.simulation, localPlayerIndex);
 									final CPlayerUnitOrderListenerDelaying delayingListener = new CPlayerUnitOrderListenerDelaying(
 											executor);
 									uiOrderListener = delayingListener;
-									warsmashClient = null;
 									mapViewer.setGameTurnManager(new GameTurnManager() {
 										@Override
 										public void turnCompleted(final int gameTurnTick) {
@@ -1914,16 +1985,20 @@ public class MenuUI {
 								}
 
 								// TODO not cast menu screen
-								MenuUI.this.screenManager.setScreen(new WarsmashGdxMapScreen(this.loadingMap.viewer,
-										this.screenManager, (WarsmashGdxMenuScreen) this.menuScreen, uiOrderListener));
+								final MapScreenFactory factory = MapScreenFactory.get();
+								if (factory != null) {
+									MenuUI.this.screenManager.setScreen(factory.create(this.loadingMap.viewer,
+											this.screenManager, (WarsmashGdxMenuScreen) this.menuScreen,
+											uiOrderListener));
+								}
 								this.loadingMap = null;
 								this.beginGameInformation = null;
 
 								this.loadingBar.setVisible(false);
 								this.loadingFrame.setVisible(false);
 								this.loadingBackground.setVisible(false);
-								if (warsmashClient != null) {
-									warsmashClient.startThread();
+								if (networkClient != null) {
+									networkClient.startThread();
 								}
 							}
 							else {
@@ -1986,8 +2061,17 @@ public class MenuUI {
 				&& (!this.battleNetUI.getDoors().isVisible() || this.battleNetUI.getDoors().isSequenceEnded())) {
 			switch (this.menuState) {
 			case GOING_TO_MAIN_MENU:
-				this.glueSpriteLayerTopLeft.setSequence("MainMenu Birth");
-				this.glueSpriteLayerTopRight.setSequence("MainMenu Birth");
+				if (this.mainMenuBirthInitiated) {
+					// Re-entering the main menu (typically from Battle.net,
+					// which sets a generic "Birth" first then transitions to
+					// GOING_TO_MAIN_MENU). Swap to the main-menu Birth.
+					this.glueSpriteLayerTopLeft.setSequence("MainMenu Birth");
+					this.glueSpriteLayerTopRight.setSequence("MainMenu Birth");
+				}
+				// First entry: main() already set "MainMenu Birth" and it just
+				// finished playing. Don't restart it — let MAIN_MENU transition
+				// straight to Stand on the next isSequenceEnded() tick.
+				this.mainMenuBirthInitiated = true;
 				if (this.battleNetUI.getDoors().isVisible()) {
 					this.battleNetUI.getDoors().setVisible(false);
 					this.battleNetUI.setVisible(false);
@@ -2211,8 +2295,8 @@ public class MenuUI {
 				Gdx.app.exit();
 				break;
 			case RESTARTING:
-				MenuUI.this.screenManager
-						.setScreen(new WarsmashGdxMenuScreen(MenuUI.this.warsmashIni, this.screenManager));
+				MenuUI.this.screenManager.setScreen(
+						new WarsmashGdxMenuScreen(MenuUI.this.warsmashIni, this.screenManager, MenuUI.this.dataSource));
 				break;
 			default:
 				break;
@@ -2555,12 +2639,12 @@ public class MenuUI {
 	private static final class LoadingMap {
 
 		private final War3MapViewer viewer;
-		private final War3Map map;
+		private final War3MapData map;
 		private final War3MapW3i mapInfo;
 
 		private MapLoader activeMapLoader = null;
 
-		public LoadingMap(final War3MapViewer viewer, final War3Map map, final War3MapW3i mapInfo) {
+		public LoadingMap(final War3MapViewer viewer, final War3MapData map, final War3MapW3i mapInfo) {
 			this.viewer = viewer;
 			this.map = map;
 			this.mapInfo = mapInfo;
@@ -2699,5 +2783,168 @@ public class MenuUI {
 										// not
 										// hardcode
 										// this
+	}
+
+	/**
+	 * Direct-injection variant of the {@code gameLobbyStartGame} handler in
+	 * the BattleNet UI listener (around line 731 in this file). Bypasses the
+	 * uberserver/{@code battleNetUI} chatroom flow so the web build's
+	 * Poki-Netlib P2P path can drive a multiplayer game start with all the
+	 * lobby state (slot maps, session token, host transport) supplied by
+	 * the caller. Desktop callers should keep using the uberserver-mediated
+	 * path.
+	 *
+	 * <p>Loads the {@link com.etheller.warsmash.viewer5.handlers.w3x.simulation.config.War3MapConfig}
+	 * internally from {@code mapPath} (via the same
+	 * {@link #loadAndCacheMapConfigs} flow used elsewhere) so the web caller
+	 * doesn't need to know about engine-internal types. The render loop
+	 * then picks up the {@code beginGameInformation} field on the next
+	 * frame and drives the actual map load — same code path as desktop
+	 * multiplayer, the engine doesn't care that the wire was WebRTC.
+	 *
+	 * <p>{@code hostInetAddress} is reinterpreted by the web
+	 * {@code GameClientStarter} as the host's netlib peer id (UTF-8 bytes);
+	 * on desktop it'd be IP bytes — never call this from desktop.
+	 */
+	public void startMultiplayerGameDirect(
+			final String mapPath,
+			final long sessionToken,
+			final byte[] hostInetAddress,
+			final int hostUdpPort,
+			final int localPlayerSlot,
+			final IntIntMap serverSlotToMapSlot,
+			final IntIntMap mapSlotToServerSlot,
+			final com.etheller.warsmash.networking.MultiplayerLobbyConfig lobbyConfig) {
+		Gdx.app.postRunnable(new Runnable() {
+			@Override
+			public void run() {
+				try { runUnsafe(); }
+				catch (final Throwable t) {
+					System.err.println("startMultiplayerGameDirect postRunnable threw: " + t.getClass().getName()
+							+ ": " + t.getMessage());
+					t.printStackTrace(System.err);
+					throw t instanceof RuntimeException ? (RuntimeException) t : new RuntimeException(t);
+				}
+			}
+
+			void runUnsafe() {
+				// Mirror the visibility resets the BattleNet handler does so
+				// the engine ends up in a clean state regardless of which UI
+				// path the user took to get here. Most of these are no-ops on
+				// web (the campaign / BattleNet UIs were never made visible),
+				// but the setVisible(false) calls are cheap and defensive.
+				MenuUI.this.campaignMenu.setVisible(false);
+				MenuUI.this.campaignBackButton.setVisible(false);
+				MenuUI.this.missionSelectFrame.setVisible(false);
+				MenuUI.this.campaignSelectFrame.setVisible(false);
+				MenuUI.this.campaignWarcraftIIILogo.setVisible(false);
+				MenuUI.this.campaignRootMenuUI.setVisible(false);
+				MenuUI.this.currentMissionSelectMenuUI.setVisible(false);
+				MenuUI.this.skirmish.setVisible(false);
+
+				try {
+					loadAndCacheMapConfigs(mapPath);
+				}
+				catch (final java.io.IOException e) {
+					System.err.println("startMultiplayerGameDirect: loadAndCacheMapConfigs failed for " + mapPath
+							+ ": " + e.getMessage());
+					return;
+				}
+
+				// Activate player slots: peers in the lobby are humans on
+				// the slots they were assigned; remaining USER slots default
+				// to AI (mirrors single-player skirmish around line 1185 in
+				// this file). Without this, no slot is marked PLAYING and
+				// the engine never spawns starting units even though the
+				// turn-tick loop is running.
+				//
+				// On top of that, apply per-slot race/color/team/closed
+				// from the lobbyConfig (when present) so the in-game
+				// roster matches what the host picked in the lobby UI.
+				final java.util.Set<Integer> humanSlots = new java.util.HashSet<>();
+				for (final com.badlogic.gdx.utils.IntIntMap.Entry e : serverSlotToMapSlot) {
+					if (e.value >= 0) humanSlots.add(e.value);
+				}
+				if (MenuUI.this.currentMapConfig != null) {
+					boolean foundFirstComp = false;
+					final com.etheller.warsmash.networking.MultiplayerLobbyConfig cfg =
+							lobbyConfig != null ? lobbyConfig
+									: com.etheller.warsmash.networking.MultiplayerLobbyConfig.empty();
+					for (int i = 0; i < com.etheller.warsmash.util.WarsmashConstants.MAX_PLAYERS; i++) {
+						final com.etheller.warsmash.viewer5.handlers.w3x.simulation.config.CBasePlayer player =
+								MenuUI.this.currentMapConfig.getPlayer(i);
+						final com.etheller.warsmash.viewer5.handlers.w3x.simulation.players.CMapControl ctrl =
+								player.getController();
+						final boolean isClosed = cfg.getSlotTypes().get(i, com.etheller.warsmash.networking.MultiplayerLobbyConfig.SLOT_TYPE_OPEN)
+								== com.etheller.warsmash.networking.MultiplayerLobbyConfig.SLOT_TYPE_CLOSED;
+						if (isClosed && !humanSlots.contains(i)) {
+							// Host explicitly closed this slot — keep it
+							// out of play. Don't AI-fill, don't activate.
+							player.setSlotState(com.etheller.warsmash.viewer5.handlers.w3x.simulation.trigger.enumtypes.CPlayerSlotState.EMPTY);
+							continue;
+						}
+						if (humanSlots.contains(i)) {
+							player.setController(com.etheller.warsmash.viewer5.handlers.w3x.simulation.players.CMapControl.USER);
+							player.setSlotState(com.etheller.warsmash.viewer5.handlers.w3x.simulation.trigger.enumtypes.CPlayerSlotState.PLAYING);
+						}
+						else if (ctrl == com.etheller.warsmash.viewer5.handlers.w3x.simulation.players.CMapControl.USER) {
+							// Unassigned USER slot — fill with AI so the
+							// melee victory check doesn't fire at t=0.
+							player.setController(com.etheller.warsmash.viewer5.handlers.w3x.simulation.players.CMapControl.COMPUTER);
+							player.setSlotState(com.etheller.warsmash.viewer5.handlers.w3x.simulation.trigger.enumtypes.CPlayerSlotState.PLAYING);
+							player.setAIDifficulty(com.etheller.warsmash.viewer5.handlers.w3x.simulation.ai.AIDifficulty.NORMAL);
+						}
+						else if (ctrl == com.etheller.warsmash.viewer5.handlers.w3x.simulation.players.CMapControl.COMPUTER) {
+							// Mirror single-player skirmish: when the map's
+							// FIXED_PLAYER_SETTINGS_FOR_CUSTOM_FORCES flag is
+							// set (UMS maps), every map-declared Computer slot
+							// is PLAYING. Otherwise (rare in melee) only the
+							// first Computer is activated.
+							if (!foundFirstComp || cfg.isFixedPlayerSettings()) {
+								player.setSlotState(com.etheller.warsmash.viewer5.handlers.w3x.simulation.trigger.enumtypes.CPlayerSlotState.PLAYING);
+								foundFirstComp = true;
+							}
+						}
+
+						// Apply lobby's race/color/team picks. Slots not
+						// configured by the lobby fall through (sentinel
+						// -1 from IntIntMap.get on missing key).
+						final int wantRace = cfg.getSlotRaces().get(i, -1);
+						if (wantRace >= 0) {
+							final com.etheller.warsmash.viewer5.handlers.w3x.simulation.players.CRacePreference pref;
+							if (wantRace == 0) {
+								pref = com.etheller.warsmash.util.WarsmashConstants.RACE_MANAGER.getRandomRacePreference();
+							}
+							else {
+								final com.etheller.warsmash.viewer5.handlers.w3x.simulation.players.CRace race =
+										com.etheller.warsmash.util.WarsmashConstants.RACE_MANAGER.getRace(wantRace);
+								pref = race != null
+										? com.etheller.warsmash.util.WarsmashConstants.RACE_MANAGER.getRacePreferenceForRace(race)
+										: com.etheller.warsmash.util.WarsmashConstants.RACE_MANAGER.getRandomRacePreference();
+							}
+							if (pref != null) player.setRacePref(pref);
+						}
+						final int wantColor = cfg.getSlotColors().get(i, -1);
+						if (wantColor >= 0) player.setColor(wantColor);
+						final int wantTeam = cfg.getSlotTeams().get(i, -1);
+						if (wantTeam >= 0) player.setTeam(wantTeam);
+						// Handicap intentionally not applied — CBasePlayer
+						// doesn't expose a setter today; engine treats all
+						// slots as 100% until that lands.
+					}
+				}
+
+				MenuUI.this.beginGameInformation = new BeginGameInformation();
+				MenuUI.this.beginGameInformation.gameMapLookup =
+						new com.etheller.warsmash.viewer5.handlers.w3x.ui.mapsetup.CurrentNetGameMapLookupPath(mapPath);
+				MenuUI.this.beginGameInformation.sessionToken = sessionToken;
+				MenuUI.this.beginGameInformation.hostInetAddress = hostInetAddress;
+				MenuUI.this.beginGameInformation.hostUdpPort = hostUdpPort & 0xFFFF;
+				MenuUI.this.beginGameInformation.serverSlotToMapSlot = serverSlotToMapSlot;
+				MenuUI.this.beginGameInformation.mapSlotToServerSlot = mapSlotToServerSlot;
+				MenuUI.this.beginGameInformation.localPlayerIndex = serverSlotToMapSlot.get(localPlayerSlot, -1);
+				MenuUI.this.menuState = MenuState.GOING_TO_MAP;
+			}
+		});
 	}
 }
