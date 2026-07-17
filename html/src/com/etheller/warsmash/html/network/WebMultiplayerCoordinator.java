@@ -94,6 +94,28 @@ public final class WebMultiplayerCoordinator {
 		this.game = game;
 	}
 
+	/**
+	 * Platform/LAN relay entrypoint used by the WeWar page. The main page
+	 * supplies peer lifecycle and bytes via the same mp-* worker messages that
+	 * the WebRTC/Poki bridge uses, so the engine still runs the stock
+	 * WarsmashServer/WarsmashClient lockstep stack in the host browser. The
+	 * platform server only relays opaque framed bytes.
+	 */
+	public void startPlatformHost(final String mapPath, final String mySessionToken, final int mySlot,
+			final String sessionTokensCsv, final String slotsCsv) {
+		startResolvedHost(mapPath, parseLongString(mySessionToken), mySlot,
+				parseLongCsv(sessionTokensCsv), parseIntCsv(slotsCsv));
+	}
+
+	/**
+	 * Platform/LAN relay joiner entrypoint. The host peer id is the WeWar room
+	 * participant id of the browser that started the game.
+	 */
+	public void startPlatformJoiner(final String mapPath, final String hostPeerId,
+			final String mySessionToken, final int mySlot, final String slotsCsv) {
+		startResolvedJoiner(mapPath, hostPeerId, parseLongString(mySessionToken), mySlot, parseIntCsv(slotsCsv));
+	}
+
 	// ----------------------------------------------------------------
 	// Start handlers — invoked by JS @JSBody when main thread postMessages
 	// mp-start-as-host / mp-start-as-joiner.
@@ -172,6 +194,61 @@ public final class WebMultiplayerCoordinator {
 				lobbyConfigFromParams(params));
 	}
 
+	private void startResolvedHost(final String mapPath, final long mySessionToken, final int mySlot,
+			final long[] sessionTokens, final int[] slots) {
+		final String selfId = PokiNetlibBridge.selfId();
+		if (selfId == null || selfId.isEmpty()) {
+			System.err.println("startPlatformHost: no selfId from platform relay yet");
+			return;
+		}
+		if (this.game == null) {
+			System.err.println("startPlatformHost: engine not attached");
+			return;
+		}
+
+		final java.util.Map<Long, Integer> sessionTokenToSlot = new java.util.HashMap<>();
+		final int n = Math.min(sessionTokens.length, slots.length);
+		for (int i = 0; i < n; i++) {
+			sessionTokenToSlot.put(sessionTokens[i], slots[i]);
+		}
+		if (sessionTokenToSlot.isEmpty()) {
+			sessionTokenToSlot.put(mySessionToken, mySlot);
+		}
+
+		final WarsmashServerParser serverParser = new WarsmashServerParser();
+		final WebRtcOrderedServer rtcServer = new WebRtcOrderedServer(serverParser);
+		final WarsmashServer server = new WarsmashServer(rtcServer, sessionTokenToSlot);
+		serverParser.setListener(server);
+		this.hostServer = server;
+
+		for (final String peerId : PokiNetlibBridge.peerIds()) {
+			rtcServer.openClientFor(peerId);
+		}
+
+		final WarsmashClientParser hostClientParser = new WarsmashClientParser();
+		final LoopbackOrderedTransport.Pair loopback = LoopbackOrderedTransport.create(
+				selfId, serverParser, hostClientParser);
+		rtcServer.attachLoopbackEntry(selfId, loopback.serverSideForHost);
+		pendingHostStart = new PendingHostStart(loopback, hostClientParser);
+
+		final IntIntMap serverSlotToMapSlot = slotMap(slots, mySlot);
+		final IntIntMap mapSlotToServerSlot = reverseSlotMap(slots, mySlot);
+		final MenuUI menuUI = currentMenuUI();
+		if (menuUI == null) {
+			System.err.println("startPlatformHost: MenuUI not reachable; is the menu screen active?");
+			return;
+		}
+		menuUI.startMultiplayerGameDirect(
+				mapPath,
+				mySessionToken,
+				WebGameClientStarter.encodePeerId(selfId),
+				0,
+				mySlot,
+				serverSlotToMapSlot,
+				mapSlotToServerSlot,
+				MultiplayerLobbyConfig.empty());
+	}
+
 	private void doStartAsJoiner(final EngineStartParams params) {
 		if (this.game == null) {
 			System.err.println("startAsJoiner: engine not attached");
@@ -202,6 +279,28 @@ public final class WebMultiplayerCoordinator {
 				serverSlotToMapSlot,
 				mapSlotToServerSlot,
 				lobbyConfigFromParams(params));
+	}
+
+	private void startResolvedJoiner(final String mapPath, final String hostPeerId,
+			final long mySessionToken, final int mySlot, final int[] slots) {
+		if (this.game == null) {
+			System.err.println("startPlatformJoiner: engine not attached");
+			return;
+		}
+		final MenuUI menuUI = currentMenuUI();
+		if (menuUI == null) {
+			System.err.println("startPlatformJoiner: MenuUI not reachable");
+			return;
+		}
+		menuUI.startMultiplayerGameDirect(
+				mapPath,
+				mySessionToken,
+				WebGameClientStarter.encodePeerId(hostPeerId == null ? "" : hostPeerId),
+				0,
+				mySlot,
+				slotMap(slots, mySlot),
+				reverseSlotMap(slots, mySlot),
+				MultiplayerLobbyConfig.empty());
 	}
 
 	/** Build a {@link MultiplayerLobbyConfig} from the parallel slot-config
@@ -374,5 +473,43 @@ public final class WebMultiplayerCoordinator {
 		if (str.isEmpty()) return 0;
 		try { return Integer.parseInt(str); }
 		catch (final NumberFormatException e) { return 0; }
+	}
+
+	private static long parseLongString(final String str) {
+		if (str == null || str.isEmpty()) return 0L;
+		try { return Long.parseLong(str); }
+		catch (final NumberFormatException e) { return 0L; }
+	}
+
+	private static long[] parseLongCsv(final String csv) {
+		if (csv == null || csv.trim().isEmpty()) return new long[0];
+		final String[] parts = csv.split(",");
+		final long[] out = new long[parts.length];
+		for (int i = 0; i < parts.length; i++) out[i] = parseLongString(parts[i].trim());
+		return out;
+	}
+
+	private static int[] parseIntCsv(final String csv) {
+		if (csv == null || csv.trim().isEmpty()) return new int[0];
+		final String[] parts = csv.split(",");
+		final int[] out = new int[parts.length];
+		for (int i = 0; i < parts.length; i++) {
+			try { out[i] = Integer.parseInt(parts[i].trim()); }
+			catch (final NumberFormatException e) { out[i] = 0; }
+		}
+		return out;
+	}
+
+	private static IntIntMap slotMap(final int[] slots, final int fallbackSlot) {
+		final IntIntMap map = new IntIntMap();
+		if (slots != null) {
+			for (final int slot : slots) map.put(slot, slot);
+		}
+		if (map.size == 0) map.put(fallbackSlot, fallbackSlot);
+		return map;
+	}
+
+	private static IntIntMap reverseSlotMap(final int[] slots, final int fallbackSlot) {
+		return slotMap(slots, fallbackSlot);
 	}
 }
