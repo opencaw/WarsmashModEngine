@@ -110,6 +110,9 @@ export default function EnginePage({
         await purgeLegacyExtractedDir();
         if (cancelled) return;
 
+        const platformResources = await platformResourceSummary();
+        if (cancelled) return;
+
         if (hasStagedAssets()) {
           const idx = readIndex();
           const s = summarizeIndex(idx);
@@ -134,6 +137,24 @@ export default function EnginePage({
             setStatusMsg('No map files staged yet. Re-pick your Warcraft III folder so a stock map is included.');
             setBoot('no-assets');
           }
+        }
+        else if (platformResources.available) {
+          setSummary({
+            fileCount: platformResources.count,
+            mpqCount: platformResources.mpqCount,
+            mapCount: platformResources.mapCount,
+            totalBytes: platformResources.totalBytes,
+          });
+          setStatusMsg(`Using built-in server resources (${platformResources.count} files).`);
+
+          const mpPayload = consumeStartPayload();
+          if (mpPayload) {
+            queuedMpStart.current = mpPayload;
+            (window as any).__mpPendingStart = true;
+          }
+
+          console.log('[EnginePage] platform resources present, auto-booting engine.');
+          await tryBootEngine();
         }
         else {
           setBoot('no-assets');
@@ -409,4 +430,44 @@ async function purgeLegacyExtractedDir(): Promise<void> {
 function msg(err: unknown): string {
   if (err instanceof Error) return err.message;
   return String(err);
+}
+
+interface PlatformResourceSummary {
+  available: boolean;
+  count: number;
+  mpqCount: number;
+  mapCount: number;
+  totalBytes: number;
+}
+
+async function platformResourceSummary(): Promise<PlatformResourceSummary> {
+  try {
+    const response = await fetch('/api/game-assets/manifest', { cache: 'no-store' });
+    if (!response.ok) {
+      return { available: false, count: 0, mpqCount: 0, mapCount: 0, totalBytes: 0 };
+    }
+    const body = await response.json() as {
+      resources?: Array<{ path?: string; size?: number }>;
+      count?: number;
+      paths?: string[];
+    };
+    const resources = Array.isArray(body.resources) ? body.resources : [];
+    const paths = resources.length > 0
+      ? resources.map((entry) => String(entry.path || ''))
+      : Array.isArray(body.paths) ? body.paths.map(String) : [];
+    const count = resources.length || Number(body.count || paths.length || 0);
+    const totalBytes = resources.reduce((sum, entry) => sum + Math.max(0, Number(entry.size || 0)), 0);
+    const mpqCount = paths.filter((path) => path.toLowerCase().endsWith('.mpq')).length;
+    const mapCount = paths.filter((path) => /\.(w3x|w3m)$/i.test(path)).length;
+    return {
+      available: count > 0,
+      count,
+      mpqCount,
+      mapCount,
+      totalBytes,
+    };
+  }
+  catch {
+    return { available: false, count: 0, mpqCount: 0, mapCount: 0, totalBytes: 0 };
+  }
 }
